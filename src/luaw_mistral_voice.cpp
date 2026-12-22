@@ -793,7 +793,7 @@ struct Job {
 class PocketVoice {
 public:
     PocketVoice() = default;
-    ~PocketVoice() { stop(); }
+    ~PocketVoice() { shutdown(); }
 
     void add_voice(const std::string &name) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -821,7 +821,7 @@ public:
             fs::create_directories(cache_path_, ec);
         }
 
-        stop_flag_ = false;
+        shutdown_flag_ = false;
         started_ = true;
         ready_ = true;
         failed_ = false;
@@ -905,10 +905,21 @@ public:
     }
 
     void stop() {
+        std::lock_guard<std::mutex> lk(mu_);
+        queue_.clear();
+        for (auto &[id, job] : jobs_) {
+            if (job->status == STATUS_WAITING || job->status == STATUS_MAKING) {
+                job->status = STATUS_STOPPED;
+            }
+        }
+        log_line("[STOP]  cleared pending jobs (workers kept alive)");
+    }
+
+    void shutdown() {
         {
             std::lock_guard<std::mutex> lk(mu_);
-            if (stop_flag_) return;
-            stop_flag_ = true;
+            if (shutdown_flag_) return;
+            shutdown_flag_ = true;
             queue_.clear();
             for (auto &[id, job] : jobs_) {
                 if (job->status == STATUS_WAITING || job->status == STATUS_MAKING) {
@@ -929,8 +940,8 @@ private:
             std::shared_ptr<Job> job;
             {
                 std::unique_lock<std::mutex> lk(mu_);
-                cv_.wait(lk, [this]() { return stop_flag_ || !queue_.empty(); });
-                if (stop_flag_) return;
+                cv_.wait(lk, [this]() { return shutdown_flag_ || !queue_.empty(); });
+                if (shutdown_flag_) return;
                 int64_t id = queue_.front();
                 queue_.pop_front();
                 auto it = jobs_.find(id);
@@ -975,7 +986,7 @@ private:
             std::string err;
             if (!ok) {
                 for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
-                    if (stop_flag_) break;
+                    if (shutdown_flag_) break;
                     if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(500));
                     ok = call_mistral_tts(cfg_.api_key, cfg_.model, mistral_voice, job->text, pcm, err);
                 }
@@ -1026,7 +1037,7 @@ private:
     bool started_ = false;
     bool ready_ = false;
     bool failed_ = false;
-    bool stop_flag_ = false;
+    bool shutdown_flag_ = false;
     double load_seconds_ = 0.0;
     std::string error_;
     fs::path base_dir_;
