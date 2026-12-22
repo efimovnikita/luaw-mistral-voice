@@ -50,14 +50,14 @@ Created automatically next to `Line Up and Wait.exe` on first launch (or copy fr
     "michael": "en_paul_neutral",
     "bill_boerst": "en_paul_confident",
     "eve": "gb_jane_confident",
-    "mary": "fr_marie_neutral",
+    "mary": "gb_jane_curious",
     "jane": "gb_jane_neutral"
   }
 }
 ```
 
 - Leave `"api_key": ""` to read from the `MISTRAL_API_KEY` environment variable (supports both process env and `HKCU\Environment`).
-- Only speech v1 compatible voices (`en_paul_*`, `gb_oliver_*`, `gb_jane_*`, `fr_marie_*`, or custom voices) are supported by `voxtral-mini-tts-2603`.
+- Only speech v1 compatible voices (`en_paul_*`, `gb_oliver_*`, `gb_jane_*`, or custom voices) are supported by `voxtral-mini-tts-2603`.
 
 ## Proxifier Setup
 

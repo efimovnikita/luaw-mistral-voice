@@ -549,7 +549,7 @@ struct MistralConfig {
         {"michael",     "en_paul_neutral"},    // US male
         {"bill_boerst", "en_paul_confident"},  // US male (confident)
         {"eve",         "gb_jane_confident"},  // EN female (confident)
-        {"mary",        "fr_marie_neutral"},   // EU/FR female (speaks English with light accent)
+        {"mary",        "gb_jane_curious"},    // EN female (curious)
         {"jane",        "gb_jane_neutral"},    // EN female
     };
 
@@ -569,7 +569,7 @@ struct MistralConfig {
                   << "    \"michael\": \"en_paul_neutral\",\n"
                   << "    \"bill_boerst\": \"en_paul_confident\",\n"
                   << "    \"eve\": \"gb_jane_confident\",\n"
-                  << "    \"mary\": \"fr_marie_neutral\",\n"
+                  << "    \"mary\": \"gb_jane_curious\",\n"
                   << "    \"jane\": \"gb_jane_neutral\"\n"
                   << "  }\n"
                   << "}\n";
