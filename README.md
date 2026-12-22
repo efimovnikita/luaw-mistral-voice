@@ -19,20 +19,26 @@ Replaces the built-in local 7M Kyutai Pocket TTS ONNX model with cloud **Mistral
 - MinGW-w64 `g++` (C++17) for building
 - Mistral API key in the `MISTRAL_API_KEY` environment variable (or inside `mistral_voice.json`)
 
-## Build & Install
+## Build, Install & Toggle (Enable / Disable)
 
 ```powershell
 # Build only
 .\build.ps1
 
-# Build and install into Steam game folder (automatically backs up original DLL to .bak)
+# Enable mod: build and install into Steam game folder (automatically backs up original DLL to .bak)
 .\build.ps1 -Install
 
-# Restore original Pocket TTS DLL
+# Disable mod: restore original Pocket TTS DLL from .bak
 .\build.ps1 -Restore
 ```
 
 By default `build.ps1` targets `X:\Steam\SteamApps\common\Line Up and Wait`. Override with `-GameDir "C:\Path\To\Line Up and Wait"`.
+
+### Notes on Toggling & Steam Updates
+
+- **Config & cache are preserved**: switching between Mistral TTS (`-Install`) and the original voices (`-Restore`) keeps your `mistral_voice.json` and `mistral_voice_cache/` intact.
+- **After a Steam game update**: Steam may overwrite `libluawvoice.windows.template_release.x86_64.dll` with the original file. Simply run `.\build.ps1 -Install` again to re-enable Mistral voices.
+- **Full reset via Steam**: you can also revert to the original DLL at any time using Steam's *Properties -> Installed Files -> Verify integrity of game files*.
 
 ## Configuration (`mistral_voice.json`)
 
