@@ -1,5 +1,6 @@
 build/
 voice_check/
+voice_samples/
 mistral_voice_cache/
 mistral_voice.json
 *.dll

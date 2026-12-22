@@ -54,9 +54,9 @@ Created automatically next to `Line Up and Wait.exe` on first launch (or copy fr
   "voices": {
     "george": "gb_oliver_neutral",
     "michael": "en_paul_neutral",
-    "bill_boerst": "en_paul_confident",
+    "bill_boerst": "en_paul_cheerful",
     "eve": "gb_jane_confident",
-    "mary": "gb_jane_curious",
+    "mary": "gb_oliver_confident",
     "jane": "gb_jane_neutral"
   }
 }
