@@ -1,0 +1,8 @@
+build/
+voice_check/
+mistral_voice_cache/
+mistral_voice.json
+*.dll
+*.bak
+*.wav
+*.log

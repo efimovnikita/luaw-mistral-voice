@@ -1,0 +1,15 @@
+{
+  "api_key": "",
+  "model": "voxtral-mini-tts-2603",
+  "cache_enabled": true,
+  "cache_dir": "mistral_voice_cache",
+  "clean_pocket_text": true,
+  "voices": {
+    "george": "gb_oliver_neutral",
+    "michael": "en_paul_neutral",
+    "bill_boerst": "en_paul_confident",
+    "eve": "gb_jane_confident",
+    "mary": "fr_marie_neutral",
+    "jane": "gb_jane_neutral"
+  }
+}
