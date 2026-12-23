@@ -621,10 +621,33 @@
     let loadedVoices = [];
     let malePool = [];
     let femalePool = [];
+    let lastConfirmedPools = { male: [], female: [] };
     let lastPreviewUrl = null;
     let poolsToastTimer = null;
     let poolsSaveSeq = 0;
     let voicesLoading = false;
+
+    function syncPoolsView() {
+      renderPools();
+      if (loadedVoices.length) renderVoicesTable();
+    }
+
+    function applyConfirmedPools(pools) {
+      if (!pools || typeof pools !== 'object') return;
+      const male = Array.isArray(pools.male) ? [...pools.male] : [];
+      const female = Array.isArray(pools.female) ? [...pools.female] : [];
+      lastConfirmedPools = { male: [...male], female: [...female] };
+      malePool = male;
+      femalePool = female;
+      syncPoolsView();
+    }
+
+    function rollbackPools(errMsg) {
+      malePool = [...lastConfirmedPools.male];
+      femalePool = [...lastConfirmedPools.female];
+      syncPoolsView();
+      setPoolsToast(errMsg, 'err');
+    }
 
     function renderCacheControls(data) {
       if ('cache_enabled' in data) {
@@ -652,7 +675,7 @@
       }
     }
 
-    async function persistPools(prevMale, prevFemale) {
+    async function persistPools() {
       const seq = ++poolsSaveSeq;
       const snapshot = { male: [...malePool], female: [...femalePool] };
       setPoolsToast('Saving...', '');
@@ -660,27 +683,14 @@
         const { ok, data } = await apiPost('/api/config', { voice_pools: snapshot });
         if (seq !== poolsSaveSeq) return;
         if (ok) {
-          if (data.voice_pools && typeof data.voice_pools === 'object') {
-            malePool = Array.isArray(data.voice_pools.male) ? [...data.voice_pools.male] : [];
-            femalePool = Array.isArray(data.voice_pools.female) ? [...data.voice_pools.female] : [];
-            renderPools();
-            if (loadedVoices.length) renderVoicesTable();
-          }
+          applyConfirmedPools(data.voice_pools || snapshot);
           setPoolsToast('Saved', 'ok', 1800);
         } else {
-          malePool = prevMale;
-          femalePool = prevFemale;
-          renderPools();
-          if (loadedVoices.length) renderVoicesTable();
-          setPoolsToast(data.error || 'Failed to save pools.', 'err');
+          rollbackPools(data.error || 'Failed to save pools.');
         }
       } catch (e) {
         if (seq !== poolsSaveSeq) return;
-        malePool = prevMale;
-        femalePool = prevFemale;
-        renderPools();
-        if (loadedVoices.length) renderVoicesTable();
-        setPoolsToast('Failed to save pools.', 'err');
+        rollbackPools('Failed to save pools.');
       }
     }
 
@@ -712,13 +722,10 @@
         btn.title = 'Remove';
         btn.textContent = '×';
         btn.addEventListener('click', () => {
-          const prevMale = [...malePool];
-          const prevFemale = [...femalePool];
           if (poolName === 'male') malePool = malePool.filter((v) => v !== id);
           else femalePool = femalePool.filter((v) => v !== id);
-          renderPools();
-          if (loadedVoices.length) renderVoicesTable();
-          persistPools(prevMale, prevFemale);
+          syncPoolsView();
+          persistPools();
         });
         chip.appendChild(label);
         chip.appendChild(btn);
@@ -732,14 +739,12 @@
     }
 
     function togglePoolMember(poolName, id, checked) {
-      const prevMale = [...malePool];
-      const prevFemale = [...femalePool];
       const list = poolName === 'male' ? malePool : femalePool;
       const idx = list.indexOf(id);
       if (checked && idx === -1) list.push(id);
       if (!checked && idx !== -1) list.splice(idx, 1);
       renderPools();
-      persistPools(prevMale, prevFemale);
+      persistPools();
     }
 
     function populateLanguageFilter() {
@@ -796,9 +801,13 @@
     }
 
     async function previewVoice(voiceId, btn) {
+      const exprRes = readClampedExpressiveness();
+      if (!exprRes.ok) {
+        setPreviewToast(exprRes.error, 'err');
+        $('exprNumber').focus();
+        return;
+      }
       const text = $('previewTextInput').value.trim();
-      const exprEnabled = $('exprEnabledChk').checked;
-      const exprVal = exprEnabled ? parseFloat($('exprNumber').value) : null;
       const payload = {
         voice_id: voiceId,
         text,
@@ -806,9 +815,8 @@
           pace: $('paceSelect').value,
           insert_pauses: $('insertPausesChk').checked,
           emergency_heuristics: $('emergencyHeuristicsChk').checked,
-          expressiveness: Number.isFinite(exprVal) ? exprVal : null,
+          expressiveness: exprRes.value,
         },
-        expressiveness: Number.isFinite(exprVal) ? exprVal : null,
       };
       await synthesizeAndPlay(payload, {
         audioId: 'previewAudio',
@@ -927,12 +935,7 @@
         : '(Not configured)';
       $('apiKeyCurrentMeta').textContent = meta;
 
-      if (cfg.voice_pools && typeof cfg.voice_pools === 'object') {
-        malePool = Array.isArray(cfg.voice_pools.male) ? [...cfg.voice_pools.male] : [];
-        femalePool = Array.isArray(cfg.voice_pools.female) ? [...cfg.voice_pools.female] : [];
-        renderPools();
-        if (loadedVoices.length) renderVoicesTable();
-      }
+      applyConfirmedPools(cfg.voice_pools);
 
       renderCacheControls(cfg);
       if (cfg.speech && typeof cfg.speech === 'object') {
