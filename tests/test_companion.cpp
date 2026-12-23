@@ -246,13 +246,14 @@ void test_manual_game_dir_and_full_dll_lifecycle() {
         CHECK(luaw::compute_file_sha256(backup_dll) == sha_orig_v1);
     }
 
-    // 3. Swap payload to v2.1.0 -> update_available
+    // 3. Swap payload to v2.1.0 -> update_available (and payload_version trimmed to 2.1.0)
     fs::copy_file(mod_v210, payload_dll, fs::copy_options::overwrite_existing);
     {
         auto r = cli.Get("/api/status");
         CHECK(r && r->status == 200);
         auto j = json::parse(r->body);
         CHECK(j["dll_status"] == "update_available");
+        CHECK(j["payload_version"] == "2.1.0");
     }
 
     // 4. Install update v2.1.0 -> .bak STILL equals orig v1
@@ -267,6 +268,18 @@ void test_manual_game_dir_and_full_dll_lifecycle() {
         CHECK(luaw::compute_file_sha256(target_dll) == sha_mod_v210);
         CHECK(luaw::compute_file_sha256(backup_dll) == sha_orig_v1);
     }
+
+    // 4b. Downgraded payload (v2.0.0) while installed mod is newer (v2.1.0) stays Active
+    fs::copy_file(mod_v200, payload_dll, fs::copy_options::overwrite_existing);
+    {
+        auto r = cli.Get("/api/status");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["dll_status"] == "mistral_voice_active");
+        CHECK(j["installed_version"] == "2.1.0");
+        CHECK(j["payload_version"] == "2.0.0");
+    }
+    fs::copy_file(mod_v210, payload_dll, fs::copy_options::overwrite_existing);
 
     // 5. Restore -> restored_from_bak, target equals orig v1
     {
@@ -328,12 +341,16 @@ void test_auto_exit_after_last_client_disconnects() {
     CHECK(server.start());
 
     httplib::Client cli("127.0.0.1", server.port());
-    httplib::Headers hdr = {{"X-CSRF-Token", server.csrf_token()}};
+    cli.set_read_timeout(2, 0);
 
-    // Simulate a client connecting via heartbeat and then closing the tab (no further pings).
-    auto hb = cli.Post("/api/heartbeat", hdr, "", "application/json");
-    CHECK(hb && hb->status == 200);
-    CHECK(server.is_running());
+    // Connect to the real SSE stream used by index.html, receive initial event, then disconnect.
+    std::string received;
+    auto sse_res = cli.Get("/api/events", [&received](const char *data, size_t len) {
+        received.append(data, len);
+        return false; // Simulate closing the browser tab right after receiving the first event.
+    });
+    (void)sse_res;
+    CHECK(received.find("event: connected") != std::string::npos);
 
     // Wait up to 2 seconds for auto-exit watchdog to shut down the server.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);

@@ -61,11 +61,12 @@ CacheStats compute_cache_stats(const fs::path &cache_dir) {
     }
     for (const auto &entry : fs::directory_iterator(cache_dir, ec)) {
         if (ec) break;
-        if (!entry.is_regular_file(ec)) continue;
+        std::error_code entry_ec;
+        if (!entry.is_regular_file(entry_ec) || entry_ec) continue;
         if (entry.path().extension() == ".pcm") {
             ++stats.files;
-            auto sz = entry.file_size(ec);
-            if (!ec) {
+            auto sz = entry.file_size(entry_ec);
+            if (!entry_ec) {
                 stats.bytes += static_cast<uint64_t>(sz);
             }
         }
@@ -203,6 +204,16 @@ bool CompanionServer::check_csrf(const std::string &header_value) const {
     return diff == 0;
 }
 
+bool CompanionServer::require_csrf(const httplib::Request &req, httplib::Response &res) const {
+    if (check_csrf(req.get_header_value("X-CSRF-Token"))) {
+        return true;
+    }
+    res.status = 403;
+    res.set_content(json{{"ok", false}, {"error", "Invalid or missing CSRF token."}}.dump(),
+                    "application/json; charset=utf-8");
+    return false;
+}
+
 std::string CompanionServer::build_status_json() const {
     std::string source;
     const fs::path gd = current_game_dir(source);
@@ -245,12 +256,7 @@ void CompanionServer::setup_routes() {
 
     server_->Post("/api/game-dir", [this](const httplib::Request &req, httplib::Response &res) {
         record_activity();
-        if (!check_csrf(req.get_header_value("X-CSRF-Token"))) {
-            res.status = 403;
-            res.set_content(json{{"ok", false}, {"error", "Invalid or missing CSRF token."}}.dump(),
-                            "application/json; charset=utf-8");
-            return;
-        }
+        if (!require_csrf(req, res)) return;
         try {
             json body = json::parse(req.body);
             if (!body.contains("game_dir") || !body["game_dir"].is_string()) {
@@ -285,12 +291,7 @@ void CompanionServer::setup_routes() {
 
     server_->Post("/api/install", [this](const httplib::Request &req, httplib::Response &res) {
         record_activity();
-        if (!check_csrf(req.get_header_value("X-CSRF-Token"))) {
-            res.status = 403;
-            res.set_content(json{{"ok", false}, {"error", "Invalid or missing CSRF token."}}.dump(),
-                            "application/json; charset=utf-8");
-            return;
-        }
+        if (!require_csrf(req, res)) return;
         std::string source;
         const fs::path gd = current_game_dir(source);
         const DllActionResult act = install_or_reapply_dll(gd, options_.payload_dll);
@@ -306,12 +307,7 @@ void CompanionServer::setup_routes() {
 
     server_->Post("/api/restore", [this](const httplib::Request &req, httplib::Response &res) {
         record_activity();
-        if (!check_csrf(req.get_header_value("X-CSRF-Token"))) {
-            res.status = 403;
-            res.set_content(json{{"ok", false}, {"error", "Invalid or missing CSRF token."}}.dump(),
-                            "application/json; charset=utf-8");
-            return;
-        }
+        if (!require_csrf(req, res)) return;
         std::string source;
         const fs::path gd = current_game_dir(source);
         const DllActionResult act = restore_original_dll(gd, options_.payload_dll);
@@ -375,31 +371,12 @@ void CompanionServer::setup_routes() {
             });
     });
 
-    server_->Post("/api/heartbeat", [this](const httplib::Request &req, httplib::Response &res) {
-        if (!check_csrf(req.get_header_value("X-CSRF-Token"))) {
-            res.status = 403;
-            res.set_content(json{{"ok", false}, {"error", "Invalid or missing CSRF token."}}.dump(),
-                            "application/json; charset=utf-8");
-            return;
-        }
-        ever_connected_.store(true, std::memory_order_relaxed);
-        record_activity();
-        res.set_content(json{{"ok", true}}.dump(), "application/json; charset=utf-8");
-    });
-
     server_->Post("/api/shutdown", [this](const httplib::Request &req, httplib::Response &res) {
-        if (!check_csrf(req.get_header_value("X-CSRF-Token"))) {
-            res.status = 403;
-            res.set_content(json{{"ok", false}, {"error", "Invalid or missing CSRF token."}}.dump(),
-                            "application/json; charset=utf-8");
-            return;
-        }
+        if (!require_csrf(req, res)) return;
         res.set_content(json{{"ok", true}}.dump(), "application/json; charset=utf-8");
-        stop_requested_.store(true, std::memory_order_relaxed);
-        std::thread([this]() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
-            server_->stop();
-        }).detach();
+        const int64_t deadline = steady_now_ns() +
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(40)).count();
+        shutdown_at_ns_.store(deadline, std::memory_order_relaxed);
     });
 }
 
@@ -413,6 +390,7 @@ bool CompanionServer::start() {
 
     port_.store(bound_port, std::memory_order_relaxed);
     stop_requested_.store(false, std::memory_order_relaxed);
+    shutdown_at_ns_.store(0, std::memory_order_relaxed);
     running_.store(true, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lk(exit_mu_);
@@ -433,27 +411,32 @@ bool CompanionServer::start() {
         exit_cv_.notify_all();
     });
 
-    if (options_.auto_exit_timeout.count() > 0) {
-        watchdog_thread_ = std::thread([this]() {
-            const int64_t timeout_ns =
-                std::chrono::duration_cast<std::chrono::nanoseconds>(options_.auto_exit_timeout)
-                    .count();
-            while (!stop_requested_.load(std::memory_order_relaxed) &&
-                   running_.load(std::memory_order_relaxed)) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                if (ever_connected_.load(std::memory_order_relaxed) &&
-                    active_clients_.load(std::memory_order_relaxed) == 0) {
-                    const int64_t elapsed =
-                        steady_now_ns() - last_activity_ns_.load(std::memory_order_relaxed);
-                    if (elapsed >= timeout_ns) {
-                        stop_requested_.store(true, std::memory_order_relaxed);
-                        server_->stop();
-                        break;
-                    }
+    watchdog_thread_ = std::thread([this]() {
+        const int64_t timeout_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(options_.auto_exit_timeout)
+                .count();
+        while (!stop_requested_.load(std::memory_order_relaxed) &&
+               running_.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            const int64_t now = steady_now_ns();
+            const int64_t shutdown_at = shutdown_at_ns_.load(std::memory_order_relaxed);
+            if (shutdown_at > 0 && now >= shutdown_at) {
+                stop_requested_.store(true, std::memory_order_relaxed);
+                server_->stop();
+                break;
+            }
+            if (timeout_ns > 0 &&
+                ever_connected_.load(std::memory_order_relaxed) &&
+                active_clients_.load(std::memory_order_relaxed) == 0) {
+                const int64_t elapsed = now - last_activity_ns_.load(std::memory_order_relaxed);
+                if (elapsed >= timeout_ns) {
+                    stop_requested_.store(true, std::memory_order_relaxed);
+                    server_->stop();
+                    break;
                 }
             }
-        });
-    }
+        }
+    });
 
     return true;
 }

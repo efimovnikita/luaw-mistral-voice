@@ -19,10 +19,17 @@ namespace {
 constexpr const wchar_t *kSingleInstanceMutexName = L"Local\\LUAW_Mistral_Voice_Companion";
 
 fs::path get_exe_dir() {
-    wchar_t buf[MAX_PATH] = {};
-    DWORD len = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    if (len == 0 || len >= MAX_PATH) return {};
-    return fs::path(buf).parent_path();
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0) return {};
+        if (len < buf.size()) {
+            buf.resize(len);
+            return fs::path(buf).parent_path();
+        }
+        if (buf.size() >= 32768) return {};
+        buf.resize(buf.size() * 2);
+    }
 }
 
 fs::path get_port_file_path() {
@@ -37,6 +44,17 @@ int read_port_file(const fs::path &p) {
     in >> port;
     if (port <= 0 || port > 65535) return 0;
     return port;
+}
+
+int wait_for_port_file(const fs::path &p, int max_wait_ms = 2000) {
+    int waited = 0;
+    while (waited <= max_wait_ms) {
+        int port = read_port_file(p);
+        if (port > 0) return port;
+        Sleep(50);
+        waited += 50;
+    }
+    return 0;
 }
 
 void write_port_file(const fs::path &p, int port) {
@@ -64,13 +82,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const fs::path port_file = get_port_file_path();
 
     if (last_err == ERROR_ALREADY_EXISTS) {
-        int existing_port = read_port_file(port_file);
+        int existing_port = wait_for_port_file(port_file);
         if (existing_port > 0) {
             open_url_in_browser("http://127.0.0.1:" + std::to_string(existing_port) + "/");
         }
         if (mutex) CloseHandle(mutex);
         return 0;
     }
+
+    // Clear any stale port file before starting so concurrent launches wait for the new port.
+    std::error_code ec;
+    fs::remove(port_file, ec);
 
     const fs::path exe_dir = get_exe_dir();
     luaw::CompanionOptions opts;
@@ -93,7 +115,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     server.wait_for_exit();
 
-    std::error_code ec;
     fs::remove(port_file, ec);
     if (mutex) CloseHandle(mutex);
     return 0;

@@ -183,7 +183,8 @@ std::optional<fs::path> find_game_in_library_folders(
         }
         for (const auto &entry : fs::directory_iterator(steamapps, ec)) {
             if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
+            std::error_code entry_ec;
+            if (!entry.is_regular_file(entry_ec) || entry_ec) continue;
             const std::string fname = to_lower_ascii(entry.path().filename().u8string());
             if (fname.rfind("appmanifest_", 0) != 0 || fname.size() < 5 ||
                 fname.substr(fname.size() - 4) != ".acf") {
@@ -194,7 +195,7 @@ std::optional<fs::path> find_game_in_library_folders(
             const std::string app_name_lower = to_lower_ascii(info->name);
             if (app_name_lower == needle || app_name_lower.find(needle) != std::string::npos) {
                 fs::path game_dir = steamapps / L"common" / fs::u8path(info->installdir);
-                if (fs::exists(game_dir, ec) && fs::is_directory(game_dir, ec)) {
+                if (fs::exists(game_dir, entry_ec) && fs::is_directory(game_dir, entry_ec)) {
                     return game_dir.lexically_normal();
                 }
             }

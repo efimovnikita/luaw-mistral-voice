@@ -13,6 +13,8 @@
 #include <thread>
 
 namespace httplib {
+struct Request;
+struct Response;
 class Server;
 }
 
@@ -67,6 +69,7 @@ private:
     std::filesystem::path current_game_dir(std::string &source_out) const;
     void record_activity();
     bool check_csrf(const std::string &header_value) const;
+    bool require_csrf(const httplib::Request &req, httplib::Response &res) const;
     std::string build_status_json() const;
 
     CompanionOptions options_;
@@ -80,6 +83,7 @@ private:
     std::atomic<int> port_{0};
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_requested_{false};
+    std::atomic<int64_t> shutdown_at_ns_{0};
     std::atomic<bool> ever_connected_{false};
     std::atomic<int> active_clients_{0};
     std::atomic<int64_t> last_activity_ns_{0};

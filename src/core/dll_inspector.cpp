@@ -88,6 +88,40 @@ std::string trim_trailing_dot_zero(const std::string &v) {
     return v;
 }
 
+std::optional<std::array<unsigned, 4>> parse_version_tuple(const std::string &v) {
+    if (v.empty()) return std::nullopt;
+    std::array<unsigned, 4> parts{0, 0, 0, 0};
+    size_t part_idx = 0;
+    size_t pos = 0;
+    while (pos < v.size() && part_idx < 4) {
+        if (v[pos] < '0' || v[pos] > '9') return std::nullopt;
+        unsigned val = 0;
+        while (pos < v.size() && v[pos] >= '0' && v[pos] <= '9') {
+            val = val * 10 + static_cast<unsigned>(v[pos] - '0');
+            ++pos;
+        }
+        parts[part_idx++] = val;
+        if (pos == v.size()) break;
+        if (v[pos] != '.') return std::nullopt;
+        ++pos;
+        if (pos == v.size()) return std::nullopt;
+    }
+    if (part_idx == 0) return std::nullopt;
+    return parts;
+}
+
+// Returns <0 if a < b, 0 if a == b, >0 if a > b. nullopt if either cannot be parsed.
+std::optional<int> compare_versions(const std::string &a, const std::string &b) {
+    auto va = parse_version_tuple(a);
+    auto vb = parse_version_tuple(b);
+    if (!va || !vb) return std::nullopt;
+    for (size_t i = 0; i < 4; ++i) {
+        if ((*va)[i] < (*vb)[i]) return -1;
+        if ((*va)[i] > (*vb)[i]) return 1;
+    }
+    return 0;
+}
+
 } // namespace
 
 std::string dll_status_code(DllStatus status) {
@@ -239,7 +273,7 @@ DllInspectionResult inspect_dll_status(const fs::path &game_dir, const fs::path 
     if (!payload_dll.empty() && fs::exists(payload_dll, ec) && fs::is_regular_file(payload_dll, ec)) {
         res.payload_available = true;
         auto pver = read_dll_version_info(payload_dll);
-        res.payload_version = pver.file_version;
+        res.payload_version = trim_trailing_dot_zero(pver.file_version);
         if (auto psha = compute_file_sha256(payload_dll)) {
             res.payload_sha256 = *psha;
         }
@@ -275,15 +309,26 @@ DllInspectionResult inspect_dll_status(const fs::path &game_dir, const fs::path 
 
     auto tver = read_dll_version_info(target);
     res.installed_product_name = tver.product_name;
-    res.installed_version = tver.file_version;
+    res.installed_version = trim_trailing_dot_zero(tver.file_version);
     if (auto tsha = compute_file_sha256(target)) {
         res.installed_sha256 = *tsha;
     }
 
     if (is_our_mod_dll(tver)) {
-        if (res.payload_available && !res.payload_sha256.empty() &&
-            !res.installed_sha256.empty() && res.installed_sha256 != res.payload_sha256) {
-            return finalize(DllStatus::UpdateAvailable);
+        if (res.payload_available) {
+            if (auto cmp = compare_versions(res.installed_version, res.payload_version)) {
+                if (*cmp < 0) {
+                    return finalize(DllStatus::UpdateAvailable);
+                }
+                if (*cmp > 0) {
+                    // Installed mod is newer than payload/; keep Active rather than downgrading.
+                    return finalize(DllStatus::MistralVoiceActive);
+                }
+            }
+            if (!res.payload_sha256.empty() && !res.installed_sha256.empty() &&
+                res.installed_sha256 != res.payload_sha256) {
+                return finalize(DllStatus::UpdateAvailable);
+            }
         }
         return finalize(DllStatus::MistralVoiceActive);
     }
