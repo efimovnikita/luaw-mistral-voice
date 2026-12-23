@@ -49,6 +49,9 @@ bool is_nato_phonetic(const std::string &tok) {
 }
 
 bool is_excluded_prefix(const std::string &tok) {
+    if (tok != "delta" && tok != "november" && is_nato_phonetic(tok)) {
+        return true;
+    }
     static const std::unordered_set<std::string> kExcluded = {
         "runway", "taxiway", "heading", "altitude", "flight", "level",
         "wind", "winds", "gust", "gusting", "visibility", "ceiling",
@@ -76,10 +79,6 @@ bool is_excluded_prefix(const std::string &tok) {
         "below", "between", "until", "after", "before", "behind",
         "following", "departing", "arriving", "landing", "takeoff",
         "intersection", "full", "length",
-        "alpha", "alfa", "bravo", "charlie", "echo", "foxtrot",
-        "golf", "hotel", "india", "juliett", "juliet", "kilo", "lima",
-        "mike", "oscar", "papa", "quebec", "romeo", "sierra", "tango",
-        "uniform", "victor", "whiskey", "xray", "yankee", "zulu",
     };
     return kExcluded.count(tok) > 0;
 }
@@ -145,15 +144,21 @@ std::string join_tokens(const std::vector<std::string> &tokens, size_t start, si
     return out;
 }
 
+struct ParsedCallsign {
+    std::string text;
+    size_t end = 0;
+};
+
 // Try to parse a callsign starting at token index `pos`.
-// Returns the normalized callsign, or "" if no valid callsign begins at `pos`.
-std::string parse_callsign_at(const std::vector<std::string> &tokens, size_t pos) {
+// Returns empty text if no valid callsign begins at `pos`.
+ParsedCallsign parse_callsign_at(const std::vector<std::string> &tokens, size_t pos) {
     if (pos + 1 >= tokens.size()) return {};
 
     size_t prefix_len = 0;
     if (pos + 2 < tokens.size() && is_two_word_airline(tokens[pos], tokens[pos + 1])) {
         prefix_len = 2;
-    } else if (is_word_alpha(tokens[pos]) && tokens[pos].size() >= 2 && !is_excluded_prefix(tokens[pos])) {
+    } else if ((tokens[pos] == "n") ||
+               (is_word_alpha(tokens[pos]) && tokens[pos].size() >= 2 && !is_excluded_prefix(tokens[pos]))) {
         prefix_len = 1;
     } else {
         return {};
@@ -165,11 +170,14 @@ std::string parse_callsign_at(const std::vector<std::string> &tokens, size_t pos
     }
 
     size_t end = idx + 1;
+    bool is_ga_tail_prefix = (prefix_len == 1) && (tokens[pos] == "november" || tokens[pos] == "n");
     if (is_single_digit_token(tokens[idx])) {
         // Spaced GA tail/flight digits like "November 4 2 8 Bravo"
         while (end < tokens.size() && (end - idx) < 5 && is_single_digit_token(tokens[end])) {
             ++end;
         }
+    }
+    if (is_single_digit_token(tokens[idx]) || is_ga_tail_prefix) {
         size_t phonetics = 0;
         while (end < tokens.size() && phonetics < 2 && is_nato_phonetic(tokens[end])) {
             ++end;
@@ -181,7 +189,7 @@ std::string parse_callsign_at(const std::vector<std::string> &tokens, size_t pos
         ++end;
     }
 
-    return join_tokens(tokens, pos, end - pos);
+    return {join_tokens(tokens, pos, end - pos), end};
 }
 
 std::vector<std::string> split_clauses(std::string_view text) {
@@ -221,29 +229,25 @@ std::string extract_callsign(const std::string &text) {
     // 1. Prefer a callsign at the beginning of the first clause.
     {
         auto tokens = tokenize_clause(clauses.front());
-        std::string cs = parse_callsign_at(tokens, 0);
-        if (!cs.empty()) return cs;
+        auto parsed = parse_callsign_at(tokens, 0);
+        if (!parsed.text.empty()) return parsed.text;
     }
 
     // 2. Next check the beginning of the last clause (e.g. "Cleared to land runway 27L, United 412.")
     if (clauses.size() > 1) {
         auto tokens = tokenize_clause(clauses.back());
-        std::string cs = parse_callsign_at(tokens, 0);
-        if (!cs.empty()) return cs;
+        auto parsed = parse_callsign_at(tokens, 0);
+        if (!parsed.text.empty()) return parsed.text;
     }
 
-    // 3. Finally scan backwards in the last clause for a trailing callsign
-    //    (e.g. "Hold short of runway 24L Lufthansa 804 Heavy").
+    // 3. Finally scan forward in the last clause for the longest trailing callsign
+    //    (e.g. "Hold short of runway 24L Air France 123" matches "air france 123", not "france 123").
     {
         auto tokens = tokenize_clause(clauses.back());
-        for (size_t i = tokens.size(); i-- > 0;) {
-            std::string cs = parse_callsign_at(tokens, i);
-            if (!cs.empty()) {
-                // Ensure the matched callsign reaches the end of the clause.
-                auto cs_tokens = tokenize_clause(cs);
-                if (i + cs_tokens.size() == tokens.size()) {
-                    return cs;
-                }
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            auto parsed = parse_callsign_at(tokens, i);
+            if (!parsed.text.empty() && parsed.end == tokens.size()) {
+                return parsed.text;
             }
         }
     }
@@ -261,16 +265,18 @@ void VoiceRouter::reset() {
     callsign_bindings_.clear();
 }
 
-void VoiceRouter::sync_pools(const VoicePoolsConfig &pools) {
+bool VoiceRouter::sync_pools(const VoicePoolsConfig &pools) {
     if (!pools_initialized_) {
         active_pools_ = pools;
         pools_initialized_ = true;
-        return;
+        return false;
     }
     if (active_pools_ != pools) {
         active_pools_ = pools;
         reset();
+        return true;
     }
+    return false;
 }
 
 std::string VoiceRouter::fallback_slot_voice(const std::string &slot,
@@ -295,21 +301,17 @@ std::string VoiceRouter::draw_from_bag(std::vector<std::string> &bag,
 }
 
 std::string VoiceRouter::draw_from_pool(VoiceGender gender, const VoicePoolsConfig &pools) {
-    if (gender == VoiceGender::Female) {
-        if (!pools.female.empty()) {
-            return draw_from_bag(female_bag_, pools.female);
-        }
-        if (!pools.male.empty()) {
-            return draw_from_bag(male_bag_, pools.male);
-        }
-        return {};
-    }
+    const bool prefer_female = (gender == VoiceGender::Female);
+    auto &primary_bag = prefer_female ? female_bag_ : male_bag_;
+    const auto &primary_pool = prefer_female ? pools.female : pools.male;
+    auto &fallback_bag = prefer_female ? male_bag_ : female_bag_;
+    const auto &fallback_pool = prefer_female ? pools.male : pools.female;
 
-    if (!pools.male.empty()) {
-        return draw_from_bag(male_bag_, pools.male);
+    if (!primary_pool.empty()) {
+        return draw_from_bag(primary_bag, primary_pool);
     }
-    if (!pools.female.empty()) {
-        return draw_from_bag(female_bag_, pools.female);
+    if (!fallback_pool.empty()) {
+        return draw_from_bag(fallback_bag, fallback_pool);
     }
     return {};
 }

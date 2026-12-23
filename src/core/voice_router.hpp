@@ -37,15 +37,13 @@ public:
     // Clear all session callsign bindings and shuffle bags.
     void reset();
 
-    // Update the pools used for drawing voices. If pools changed, clears all bindings and bags.
-    void sync_pools(const VoicePoolsConfig &pools);
+    // Update the pools used for drawing voices. Returns true if pools changed and bindings were reset.
+    bool sync_pools(const VoicePoolsConfig &pools);
 
     // Resolve the Mistral voice_id for a given Game Slot, phrase text, and config.
     std::string resolve_voice(const std::string &slot,
                               const std::string &text,
                               const MistralConfig &cfg);
-
-    size_t binding_count() const { return callsign_bindings_.size(); }
 
 private:
     std::string fallback_slot_voice(const std::string &slot, const MistralConfig &cfg) const;

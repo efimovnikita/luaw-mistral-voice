@@ -183,6 +183,9 @@ bool MistralConfig::load_from_file(const fs::path &cfg_path,
     }
 
     MistralConfig parsed;
+    if (is_valid_voice_mode(voice_mode)) {
+        parsed.voice_mode = voice_mode;
+    }
     std::string json_api_key;
     try {
         json j = json::parse(f);

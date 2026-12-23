@@ -466,6 +466,9 @@ void test_extract_callsign_and_normalization() {
     CHECK(luaw::extract_callsign("Hold short of runway 24L Lufthansa 804 Heavy") == "lufthansa 804 heavy");
     CHECK(luaw::extract_callsign("UNITED   412") == "united 412");
     CHECK(luaw::extract_callsign("Air France 123, climb and maintain 5000") == "air france 123");
+    CHECK(luaw::extract_callsign("Hold short of runway 24L Air France 123") == "air france 123");
+    CHECK(luaw::extract_callsign("November 428 Bravo, taxi to runway 27L") == "november 428 bravo");
+    CHECK(luaw::extract_callsign("N 428 Bravo, ready for departure") == "n 428 bravo");
 
     // Phrases without callsigns must return empty
     CHECK(luaw::extract_callsign("Roger") == "");
@@ -615,6 +618,49 @@ void test_pocket_voice_callsign_pool_and_hot_reload_reset() {
     pv.say(5, "United 412, taxi", "george");
     CHECK(wait_for_terminal(pv, 5));
     CHECK(stub->last_request().voice_id == "pool_m3");
+
+    // Hot-reload switching to slots mode, then invalid voice_mode must keep "slots"
+    auto m3_mtime = fs::last_write_time(cfg_path);
+    write_text_file(cfg_path, R"({
+  "schema_version": 2,
+  "api_key": "pool-key",
+  "model": "voxtral-mini-tts-3-1",
+  "voice_mode": "slots",
+  "cache_enabled": false,
+  "voices": {
+    "george": "slot_george"
+  },
+  "voice_pools": {
+    "male": ["pool_m3"],
+    "female": ["pool_f1"]
+  }
+})");
+    fs::last_write_time(cfg_path, m3_mtime + std::chrono::seconds(2));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+    pv.say(6, "United 412, cleared", "george");
+    CHECK(wait_for_terminal(pv, 6));
+    CHECK(stub->last_request().voice_id == "slot_george");
+
+    auto slots_mtime = fs::last_write_time(cfg_path);
+    write_text_file(cfg_path, R"({
+  "schema_version": 2,
+  "api_key": "pool-key",
+  "model": "voxtral-mini-tts-3-1",
+  "voice_mode": "invalid_mode",
+  "cache_enabled": false,
+  "voices": {
+    "george": "slot_george"
+  },
+  "voice_pools": {
+    "male": ["pool_m3"],
+    "female": ["pool_f1"]
+  }
+})");
+    fs::last_write_time(cfg_path, slots_mtime + std::chrono::seconds(2));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+    pv.say(7, "United 412, line up and wait", "george");
+    CHECK(wait_for_terminal(pv, 7));
+    CHECK(stub->last_request().voice_id == "slot_george");
 
     pv.shutdown();
 }

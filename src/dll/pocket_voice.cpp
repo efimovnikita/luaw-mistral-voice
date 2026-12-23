@@ -115,15 +115,14 @@ void PocketVoice::maybe_reload_config_locked() {
     has_last_config_write_time_ = true;
 
     auto next = std::make_shared<MistralConfig>();
+    next->voice_mode = cfg_->voice_mode;
     if (!next->load_from_file(storage_paths_.config_path, storage_paths_.log_dir, options_.key_sources)) {
         // Keep previous valid config on parse/IO error; error already logged.
         return;
     }
 
-    bool pools_changed = (next->voice_pools != cfg_->voice_pools);
     cfg_ = next;
-    if (pools_changed) {
-        voice_router_.sync_pools(cfg_->voice_pools);
+    if (voice_router_.sync_pools(cfg_->voice_pools)) {
         log_line(storage_paths_.log_dir, "[RELOAD] voice_pools changed; reset Callsign Binding table");
     }
     update_cache_path_locked();
