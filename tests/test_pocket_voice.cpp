@@ -1,9 +1,12 @@
 #include "core/config.hpp"
 #include "core/credentials.hpp"
 #include "core/disk_cache.hpp"
+#include "core/text_pipeline.hpp"
 #include "core/tts_transport.hpp"
 #include "core/voice_router.hpp"
 #include "dll/pocket_voice.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -683,6 +686,326 @@ void test_config_rejects_invalid_voice_mode() {
     CHECK(cfg.voice_mode == "callsign_pool");
 }
 
+void test_speech_config_validation_and_clamping() {
+    TempDir tmp("speech_cfg");
+    luaw::ApiKeySources empty_sources;
+    empty_sources.read_credential = []() { return std::string{}; };
+    empty_sources.read_process_env = []() { return std::string{}; };
+    empty_sources.read_hkcu_env = []() { return std::string{}; };
+
+    // Valid values
+    const fs::path p1 = tmp.path / L"c1.json";
+    write_text_file(p1, R"({
+  "api_key": "k",
+  "speech": {
+    "expressiveness": 2.5,
+    "pace": "slow",
+    "insert_pauses": true,
+    "emergency_heuristics": true
+  }
+})");
+    luaw::MistralConfig cfg;
+    CHECK(cfg.load_from_file(p1, tmp.path, empty_sources));
+    CHECK(cfg.speech.expressiveness.has_value());
+    CHECK(*cfg.speech.expressiveness == 2.5);
+    CHECK(cfg.speech.pace == "slow");
+    CHECK(cfg.speech.insert_pauses);
+    CHECK(cfg.speech.emergency_heuristics);
+
+    // Out-of-range expressiveness is clamped; invalid pace preserves previous valid value ("slow")
+    const fs::path p2 = tmp.path / L"c2.json";
+    write_text_file(p2, R"({
+  "api_key": "k",
+  "speech": {
+    "expressiveness": 9.5,
+    "pace": "turbo"
+  }
+})");
+    CHECK(cfg.load_from_file(p2, tmp.path, empty_sources));
+    CHECK(cfg.speech.expressiveness.has_value());
+    CHECK(*cfg.speech.expressiveness == 4.0);
+    CHECK(cfg.speech.pace == "slow");
+
+    // Below 1.0 clamps to 1.0
+    const fs::path p3 = tmp.path / L"c3.json";
+    write_text_file(p3, R"({
+  "api_key": "k",
+  "speech": {
+    "expressiveness": 0.25,
+    "pace": "fast"
+  }
+})");
+    CHECK(cfg.load_from_file(p3, tmp.path, empty_sources));
+    CHECK(cfg.speech.expressiveness.has_value());
+    CHECK(*cfg.speech.expressiveness == 1.0);
+    CHECK(cfg.speech.pace == "fast");
+
+    // Explicit null resets expressiveness
+    const fs::path p4 = tmp.path / L"c4.json";
+    write_text_file(p4, R"({
+  "api_key": "k",
+  "speech": {
+    "expressiveness": null
+  }
+})");
+    CHECK(cfg.load_from_file(p4, tmp.path, empty_sources));
+    CHECK(!cfg.speech.expressiveness.has_value());
+}
+
+void test_text_pipeline_defaults_and_options() {
+    // Defaults: clean_pocket_rewrites only, no extra tags
+    luaw::SpeechConfig def;
+    CHECK(luaw::apply_text_pipeline("Luft-hansa 804, un-able to comply", true, def) ==
+          "Lufthansa 804, unable to comply");
+    CHECK(luaw::apply_text_pipeline("Mayday, going around", true, def) ==
+          "Mayday, going around");
+
+    // insert_pauses after leading callsign (no comma) and after comma separators
+    luaw::SpeechConfig pauses;
+    pauses.insert_pauses = true;
+    CHECK(luaw::apply_text_pipeline("Lufthansa 804 Heavy cleared for takeoff", true, pauses) ==
+          "Lufthansa 804 Heavy [pause] cleared for takeoff");
+    CHECK(luaw::apply_text_pipeline("United 412, cleared to land runway 27L, contact tower 118.1", true, pauses) ==
+          "United 412, [pause] cleared to land runway 27L, [pause] contact tower 118.1");
+    CHECK(luaw::apply_text_pipeline("United 412, [pause] cleared to land", true, pauses) ==
+          "United 412, [pause] cleared to land");
+    CHECK(luaw::apply_text_pipeline("Roger,", true, pauses) == "Roger,");
+
+    // pace tags
+    luaw::SpeechConfig fast;
+    fast.pace = "fast";
+    CHECK(luaw::apply_text_pipeline("Roger", true, fast) == "[pace=fast] Roger");
+
+    luaw::SpeechConfig slow;
+    slow.pace = "slow";
+    CHECK(luaw::apply_text_pipeline("Roger", true, slow) == "[pace=slow] Roger");
+
+    // emergency_heuristics
+    luaw::SpeechConfig emerg;
+    emerg.emergency_heuristics = true;
+    CHECK(luaw::apply_text_pipeline("Going around runway 27L", true, emerg) ==
+          "[pace=fast] Going around runway 27L");
+    CHECK(luaw::apply_text_pipeline("MAYDAY MAYDAY engine failure", true, emerg) ==
+          "[pace=fast] MAYDAY MAYDAY engine failure");
+    CHECK(luaw::apply_text_pipeline("Pan-Pan, requesting priority", true, emerg) ==
+          "[pace=fast] Pan-Pan, requesting priority");
+    CHECK(luaw::apply_text_pipeline("Un-able to accept runway 27L", true, emerg) ==
+          "[pace=fast] Unable to accept runway 27L");
+    CHECK(luaw::apply_text_pipeline("Roger, taxi to gate", true, emerg) ==
+          "Roger, taxi to gate");
+    CHECK(!luaw::contains_emergency_keyword("Check sustainability report"));
+
+    // No duplicate [pace=fast] when pace is already fast
+    emerg.pace = "fast";
+    CHECK(luaw::apply_text_pipeline("Mayday, unable", true, emerg) ==
+          "[pace=fast] Mayday, unable");
+
+    // Combined insert_pauses + emergency_heuristics
+    emerg.pace = "normal";
+    emerg.insert_pauses = true;
+    CHECK(luaw::apply_text_pipeline("United 412, going around", true, emerg) ==
+          "[pace=fast] United 412, [pause] going around");
+}
+
+void test_build_speech_request_json() {
+    using nlohmann::json;
+
+    luaw::TtsRequest req{"k", "voxtral-mini-tts-3-1", "gb_oliver_neutral", "Hello", std::nullopt};
+    json j1 = json::parse(luaw::build_speech_request_json(req));
+    CHECK(j1["model"] == "voxtral-mini-tts-3-1");
+    CHECK(j1["input"] == "Hello");
+    CHECK(j1["voice_id"] == "gb_oliver_neutral");
+    CHECK(j1["response_format"] == "wav");
+    CHECK(j1.find("expressiveness") == j1.end());
+
+    req.expressiveness = 2.75;
+    json j2 = json::parse(luaw::build_speech_request_json(req));
+    CHECK(j2.contains("expressiveness"));
+    CHECK(j2["expressiveness"].get<double>() == 2.75);
+
+    req.expressiveness = 9.0;
+    json j3 = json::parse(luaw::build_speech_request_json(req));
+    CHECK(j3["expressiveness"].get<double>() == 4.0);
+
+    req.expressiveness = 0.1;
+    json j4 = json::parse(luaw::build_speech_request_json(req));
+    CHECK(j4["expressiveness"].get<double>() == 1.0);
+}
+
+void test_cache_key_includes_all_synthesis_params() {
+    std::string k_base = luaw::build_cache_key("m1", "v1", std::nullopt, "hello");
+    std::string k_model = luaw::build_cache_key("m2", "v1", std::nullopt, "hello");
+    std::string k_voice = luaw::build_cache_key("m1", "v2", std::nullopt, "hello");
+    std::string k_expr1 = luaw::build_cache_key("m1", "v1", 1.5, "hello");
+    std::string k_expr2 = luaw::build_cache_key("m1", "v1", 3.0, "hello");
+    std::string k_text = luaw::build_cache_key("m1", "v1", std::nullopt, "world");
+
+    CHECK(luaw::fnv1a_hex(k_base) != luaw::fnv1a_hex(k_model));
+    CHECK(luaw::fnv1a_hex(k_base) != luaw::fnv1a_hex(k_voice));
+    CHECK(luaw::fnv1a_hex(k_base) != luaw::fnv1a_hex(k_expr1));
+    CHECK(luaw::fnv1a_hex(k_expr1) != luaw::fnv1a_hex(k_expr2));
+    CHECK(luaw::fnv1a_hex(k_base) != luaw::fnv1a_hex(k_text));
+    CHECK(k_expr1 == "m1|v1|1.50|hello");
+    CHECK(k_base == "m1|v1||hello");
+}
+
+void test_disk_cache_lru_pruning() {
+    TempDir tmp("lru_prune");
+    const fs::path cache_dir = tmp.path / L"cache";
+    fs::create_directories(cache_dir);
+
+    auto make_file = [&](const char *name, size_t bytes, std::chrono::seconds age) {
+        fs::path p = cache_dir / name;
+        std::vector<uint8_t> data(bytes, 0x42);
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+        out.close();
+        fs::last_write_time(p, fs::file_time_type::clock::now() - age);
+        return p;
+    };
+
+    fs::path oldest = make_file("oldest.pcm", 300, std::chrono::seconds(40));
+    fs::path mid    = make_file("mid.pcm",    300, std::chrono::seconds(20));
+    fs::path newest = make_file("newest.pcm", 400, std::chrono::seconds(5));
+    fs::path keep_other = make_file("note.txt", 500, std::chrono::seconds(100));
+
+    // max_bytes == 0 disables pruning
+    auto r0 = luaw::prune_cache_lru(cache_dir, 0);
+    CHECK(r0.files_removed == 0);
+    CHECK(fs::exists(oldest));
+
+    // Total .pcm = 1000 bytes; max_bytes = 1200 -> under quota, no deletion
+    auto r1 = luaw::prune_cache_lru(cache_dir, 1200);
+    CHECK(r1.files_removed == 0);
+    CHECK(r1.bytes_remaining == 1000);
+    CHECK(fs::exists(oldest));
+
+    // max_bytes = 900 -> target ~85% = 765 bytes; deletes oldest (300) -> 700 bytes remaining
+    auto r2 = luaw::prune_cache_lru(cache_dir, 900);
+    CHECK(r2.files_removed == 1);
+    CHECK(r2.bytes_removed == 300);
+    CHECK(r2.bytes_remaining == 700);
+    CHECK(!fs::exists(oldest));
+    CHECK(fs::exists(mid));
+    CHECK(fs::exists(newest));
+    CHECK(fs::exists(keep_other));
+}
+
+void test_pocket_voice_expressiveness_cache_touch_and_startup_prune() {
+    TempDir tmp("pv_expr_lru");
+    const fs::path dll_dir = tmp.path / L"game";
+    fs::create_directories(dll_dir);
+
+    auto opts = make_isolated_options(tmp, std::chrono::milliseconds(1500));
+    const fs::path cfg_path = opts.storage_env.appdata_dir / L"luaw-mistral-voice" / L"mistral_voice.json";
+    const fs::path cache_dir = opts.storage_env.localappdata_dir / L"luaw-mistral-voice" / L"cache";
+    fs::create_directories(cache_dir);
+
+    // Pre-populate 1.5 MiB of .pcm files (3 x 512 KiB) with cache_max_mb = 1 (target ~85% = 870 KiB)
+    const size_t chunk_sz = 512 * 1024;
+    auto write_big = [&](const char *name, std::chrono::seconds age) {
+        fs::path p = cache_dir / name;
+        std::vector<uint8_t> buf(chunk_sz, 0x11);
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        out.close();
+        fs::last_write_time(p, fs::file_time_type::clock::now() - age);
+        return p;
+    };
+    fs::path old1 = write_big("old1.pcm", std::chrono::seconds(60));
+    fs::path old2 = write_big("old2.pcm", std::chrono::seconds(30));
+    fs::path fresh = write_big("fresh.pcm", std::chrono::seconds(5));
+
+    write_text_file(cfg_path, R"({
+  "schema_version": 2,
+  "api_key": "expr-key",
+  "model": "voxtral-mini-tts-3-1",
+  "voice_mode": "callsign_pool",
+  "cache_enabled": true,
+  "cache_max_mb": 1,
+  "clean_pocket_text": true,
+  "speech": {
+    "expressiveness": 2.5,
+    "pace": "normal",
+    "insert_pauses": true,
+    "emergency_heuristics": true
+  },
+  "voices": {
+    "george": "slot_george"
+  },
+  "voice_pools": {
+    "male": ["pool_m1"],
+    "female": ["pool_f1"]
+  }
+})");
+
+    auto stub = std::make_shared<StubTtsTransport>(make_test_pcm_24k_16bit_mono(240));
+    luaw::PocketVoice pv(dll_dir, stub, opts);
+    pv.start();
+    CHECK(pv.ready());
+
+    // Callsign extraction must work before [pace=fast] tag is prepended
+    pv.say(1, "United 412, going around", "george");
+    CHECK(wait_for_terminal(pv, 1));
+    CHECK(stub->call_count() == 1);
+    auto r1 = stub->last_request();
+    CHECK(r1.voice_id == "pool_m1");
+    CHECK(r1.text == "[pace=fast] United 412, [pause] going around");
+    CHECK(r1.expressiveness.has_value());
+    CHECK(*r1.expressiveness == 2.5);
+
+    // Backdate the newly written cache file, then hit cache and verify mtime is updated
+    fs::path key_file = cache_dir / (luaw::fnv1a_hex(luaw::build_cache_key(
+        "voxtral-mini-tts-3-1", "pool_m1", 2.5, "[pace=fast] United 412, [pause] going around")) + ".pcm");
+    CHECK(fs::exists(key_file));
+    auto backdated = fs::file_time_type::clock::now() - std::chrono::hours(1);
+    fs::last_write_time(key_file, backdated);
+
+    pv.say(2, "United 412, going around", "george");
+    CHECK(wait_for_terminal(pv, 2));
+    CHECK(stub->call_count() == 1);
+    CHECK(fs::last_write_time(key_file) > backdated);
+
+    // Hot-reload expressiveness -> cache miss with new cache key
+    auto orig_mtime = fs::last_write_time(cfg_path);
+    write_text_file(cfg_path, R"({
+  "schema_version": 2,
+  "api_key": "expr-key",
+  "model": "voxtral-mini-tts-3-1",
+  "voice_mode": "callsign_pool",
+  "cache_enabled": true,
+  "cache_max_mb": 1,
+  "clean_pocket_text": true,
+  "speech": {
+    "expressiveness": 3.5,
+    "pace": "normal",
+    "insert_pauses": true,
+    "emergency_heuristics": true
+  },
+  "voices": {
+    "george": "slot_george"
+  },
+  "voice_pools": {
+    "male": ["pool_m1"],
+    "female": ["pool_f1"]
+  }
+})");
+    fs::last_write_time(cfg_path, orig_mtime + std::chrono::seconds(2));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+
+    pv.say(3, "United 412, going around", "george");
+    CHECK(wait_for_terminal(pv, 3));
+    CHECK(stub->call_count() == 2);
+    CHECK(stub->last_request().expressiveness.has_value());
+    CHECK(*stub->last_request().expressiveness == 3.5);
+
+    // shutdown() joins the background prune thread -> old1 & old2 must have been pruned
+    pv.shutdown();
+    CHECK(!fs::exists(old1));
+    CHECK(!fs::exists(old2));
+    CHECK(fs::exists(fresh));
+}
+
 } // namespace
 
 int main() {
@@ -694,8 +1017,14 @@ int main() {
     test_api_key_priority();
     test_extract_callsign_and_normalization();
     test_voice_router_gender_shuffle_bag_and_fallbacks();
+    test_speech_config_validation_and_clamping();
+    test_text_pipeline_defaults_and_options();
+    test_build_speech_request_json();
+    test_cache_key_includes_all_synthesis_params();
+    test_disk_cache_lru_pruning();
     test_say_synthesizes_and_caches_pcm();
     test_pocket_voice_callsign_pool_and_hot_reload_reset();
+    test_pocket_voice_expressiveness_cache_touch_and_startup_prune();
     test_hot_reload_and_broken_json_and_add_voice_log();
 
     if (g_failures == 0) {

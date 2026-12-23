@@ -6,7 +6,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -48,6 +50,14 @@ void load_string_array(const json &obj, const char *key, std::vector<std::string
 }
 
 } // namespace
+
+bool is_valid_pace(const std::string &pace) {
+    return pace == "normal" || pace == "fast" || pace == "slow";
+}
+
+double clamp_expressiveness(double value) {
+    return std::clamp(value, 1.0, 4.0);
+}
 
 void log_line(const fs::path &dir, const std::string &msg) {
     std::lock_guard<std::mutex> lk(g_log_mutex);
@@ -186,6 +196,9 @@ bool MistralConfig::load_from_file(const fs::path &cfg_path,
     if (is_valid_voice_mode(voice_mode)) {
         parsed.voice_mode = voice_mode;
     }
+    if (is_valid_pace(speech.pace)) {
+        parsed.speech.pace = speech.pace;
+    }
     std::string json_api_key;
     try {
         json j = json::parse(f);
@@ -236,14 +249,30 @@ bool MistralConfig::load_from_file(const fs::path &cfg_path,
         if (auto sit = j.find("speech"); sit != j.end() && sit->is_object()) {
             if (auto it = sit->find("expressiveness"); it != sit->end()) {
                 if (it->is_number()) {
-                    parsed.speech.expressiveness = it->get<double>();
+                    double expr = it->get<double>();
+                    if (std::isfinite(expr)) {
+                        double clamped = clamp_expressiveness(expr);
+                        if (clamped != expr) {
+                            log_line(log_dir, "WARN: speech.expressiveness " + std::to_string(expr) +
+                                     " out of range [1.0, 4.0], clamped to " + std::to_string(clamped));
+                        }
+                        parsed.speech.expressiveness = clamped;
+                    } else {
+                        log_line(log_dir, "WARN: speech.expressiveness is not finite, ignoring");
+                        parsed.speech.expressiveness.reset();
+                    }
                 } else if (it->is_null()) {
                     parsed.speech.expressiveness.reset();
                 }
             }
             if (auto it = sit->find("pace"); it != sit->end() && it->is_string()) {
                 std::string p = it->get<std::string>();
-                if (!p.empty()) parsed.speech.pace = std::move(p);
+                if (is_valid_pace(p)) {
+                    parsed.speech.pace = std::move(p);
+                } else {
+                    log_line(log_dir, "WARN: invalid speech.pace '" + p +
+                             "', keeping '" + parsed.speech.pace + "'");
+                }
             }
             if (auto it = sit->find("insert_pauses"); it != sit->end() && it->is_boolean()) {
                 parsed.speech.insert_pauses = it->get<bool>();

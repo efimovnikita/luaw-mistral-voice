@@ -1,4 +1,5 @@
 #include "core/tts_transport.hpp"
+#include "core/config.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -6,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <cstring>
 
 using json = nlohmann::json;
@@ -85,16 +87,23 @@ bool extract_wav_pcm(const std::vector<uint8_t> &wav, std::vector<uint8_t> &pcm_
     return false;
 }
 
-bool WinHttpTtsTransport::synthesize(const TtsRequest &req,
-                                     std::vector<uint8_t> &pcm_out,
-                                     std::string &err_out) {
+std::string build_speech_request_json(const TtsRequest &req) {
     json payload_json = {
         {"model", req.model},
         {"input", req.text},
         {"voice_id", req.voice_id},
         {"response_format", "wav"},
     };
-    std::string payload = payload_json.dump();
+    if (req.expressiveness.has_value() && std::isfinite(*req.expressiveness)) {
+        payload_json["expressiveness"] = clamp_expressiveness(*req.expressiveness);
+    }
+    return payload_json.dump();
+}
+
+bool WinHttpTtsTransport::synthesize(const TtsRequest &req,
+                                     std::vector<uint8_t> &pcm_out,
+                                     std::string &err_out) {
+    std::string payload = build_speech_request_json(req);
 
     WinHttpHandle hSession(WinHttpOpen(L"LUAW-MistralVoice/2.0",
                                        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

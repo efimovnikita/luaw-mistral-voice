@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -34,6 +35,7 @@ struct Job {
     std::string voice;
     std::string mistral_voice;
     std::string text;
+    std::optional<double> expressiveness;
     VoiceStatus status = STATUS_WAITING;
     std::vector<uint8_t> pcm;
     double made_sec = 0.0;
@@ -103,6 +105,7 @@ private:
     std::unordered_map<int64_t, std::shared_ptr<Job>> jobs_;
     std::deque<int64_t> queue_;
     std::vector<std::thread> workers_;
+    std::thread prune_thread_;
 };
 
 } // namespace luaw

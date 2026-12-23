@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -11,7 +12,10 @@ struct TtsRequest {
     std::string model;
     std::string voice_id;
     std::string text;
+    std::optional<double> expressiveness; // nullopt = omitted from JSON payload
 };
+
+std::string build_speech_request_json(const TtsRequest &req);
 
 class ITtsTransport {
 public:

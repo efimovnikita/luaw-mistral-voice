@@ -67,6 +67,21 @@ void PocketVoice::start() {
 
     update_cache_path_locked();
 
+    if (cfg_->cache_enabled && !cache_path_.empty() && cfg_->cache_max_mb > 0) {
+        const fs::path prune_dir = cache_path_;
+        const fs::path prune_log_dir = storage_paths_.log_dir;
+        const uint64_t max_bytes = static_cast<uint64_t>(cfg_->cache_max_mb) * 1024ULL * 1024ULL;
+        prune_thread_ = std::thread([prune_dir, prune_log_dir, max_bytes]() {
+            auto res = prune_cache_lru(prune_dir, max_bytes);
+            if (res.files_removed > 0) {
+                log_line(prune_log_dir,
+                         "[CACHE] LRU prune removed " + std::to_string(res.files_removed) +
+                         " file(s) (" + std::to_string(res.bytes_removed) +
+                         " bytes), remaining " + std::to_string(res.bytes_remaining) + " bytes");
+            }
+        });
+    }
+
     shutdown_flag_ = false;
     started_ = true;
     ready_ = true;
@@ -165,8 +180,10 @@ void PocketVoice::say(int64_t id, const std::string &text, const std::string &vo
         auto job = std::make_shared<Job>();
         job->id = id;
         job->voice = voice;
-        job->text = cfg_->clean_pocket_text ? clean_pocket_rewrites(text) : text;
-        job->mistral_voice = voice_router_.resolve_voice(voice, job->text, *cfg_);
+        std::string cleaned = cfg_->clean_pocket_text ? clean_pocket_rewrites(text) : text;
+        job->mistral_voice = voice_router_.resolve_voice(voice, cleaned, *cfg_);
+        job->text = apply_speech_expressiveness(cleaned, cfg_->speech);
+        job->expressiveness = cfg_->speech.expressiveness;
         job->status = STATUS_WAITING;
         jobs_[id] = job;
         queue_.push_back(id);
@@ -235,6 +252,9 @@ void PocketVoice::shutdown() {
         if (t.joinable()) t.join();
     }
     workers_.clear();
+    if (prune_thread_.joinable()) {
+        prune_thread_.join();
+    }
 }
 
 void PocketVoice::worker_loop() {
@@ -270,9 +290,10 @@ void PocketVoice::worker_loop() {
         fs::path cache_file;
 
         if (cfg->cache_enabled && !cache_path.empty()) {
-            std::string key = cfg->model + "|" + mistral_voice + "|" + job->text;
+            std::string key = build_cache_key(cfg->model, mistral_voice, job->expressiveness, job->text);
             cache_file = cache_path / (fnv1a_hex(key) + ".pcm");
             if (read_cache_pcm(cache_file, pcm)) {
+                touch_cache_file(cache_file);
                 ok = true;
                 from_cache = true;
             }
@@ -280,7 +301,7 @@ void PocketVoice::worker_loop() {
 
         std::string err;
         if (!ok) {
-            TtsRequest req{cfg->api_key, cfg->model, mistral_voice, job->text};
+            TtsRequest req{cfg->api_key, cfg->model, mistral_voice, job->text, job->expressiveness};
             for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
                 {
                     std::lock_guard<std::mutex> lk(mu_);

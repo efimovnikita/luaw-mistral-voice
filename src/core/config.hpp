@@ -17,6 +17,9 @@ struct SpeechConfig {
     bool emergency_heuristics = false;
 };
 
+bool is_valid_pace(const std::string &pace);
+double clamp_expressiveness(double value);
+
 struct VoicePoolsConfig {
     std::vector<std::string> male = {
         "gb_oliver_neutral",
