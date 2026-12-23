@@ -798,7 +798,34 @@ void test_voices_preview_and_config_pools_expressiveness() {
         CHECK(r2 && r2->status == 400);
     }
 
-    // 7. Reset expressiveness back to null.
+    // 7. Invalid expressiveness on /api/preview returns 400.
+    {
+        auto r = cli.Post("/api/preview", hdr,
+                          json{{"voice_id", "gb_oliver_neutral"}, {"expressiveness", "loud"}}.dump(),
+                          "application/json");
+        CHECK(r && r->status == 400);
+    }
+
+    // 8. Empty Game Slot on /api/config returns 400 instead of silently ignoring.
+    {
+        auto r = cli.Post("/api/config", hdr,
+                          json{{"voices", {{"george", ""}}}}.dump(),
+                          "application/json");
+        CHECK(r && r->status == 400);
+    }
+
+    // 9. /api/preview applies configured text pipeline (pace=fast from step 5).
+    {
+        auto r = cli.Post("/api/preview", hdr,
+                          json{{"voice_id", "gb_oliver_neutral"}, {"text", "United 412, hold short."}}.dump(),
+                          "application/json");
+        CHECK(r && r->status == 200);
+        std::lock_guard<std::mutex> lk(mock_mu);
+        auto req_j = json::parse(last_speech_body);
+        CHECK(req_j["input"].get<std::string>().find("[pace=fast]") != std::string::npos);
+    }
+
+    // 10. Reset expressiveness back to null.
     {
         auto r = cli.Post("/api/config", hdr,
                           json{{"speech", {{"expressiveness", nullptr}}}}.dump(),

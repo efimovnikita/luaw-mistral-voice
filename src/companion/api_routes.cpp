@@ -3,6 +3,7 @@
 #include "core/credentials.hpp"
 #include "core/dll_inspector.hpp"
 #include "core/steam_locator.hpp"
+#include "core/text_pipeline.hpp"
 #include "core/voice_router.hpp"
 
 #include <httplib.h>
@@ -250,6 +251,39 @@ json normalize_voices_payload(const std::string &raw_body) {
 
 constexpr const char *kDefaultPreviewPhrase =
     "United 412, cleared for takeoff runway 27 Left, wind 260 at 8.";
+
+void send_json_error(httplib::Response &res, int status, const std::string &error) {
+    res.status = status;
+    res.set_content(json{{"ok", false}, {"error", error}}.dump(),
+                    "application/json; charset=utf-8");
+}
+
+int upstream_error_status(int http_status) {
+    if (http_status == 401 || http_status == 403 || http_status == 429) {
+        return http_status;
+    }
+    return 502;
+}
+
+bool parse_expressiveness_json(const json &val,
+                               std::optional<double> &out,
+                               std::string &err_out) {
+    if (val.is_null()) {
+        out.reset();
+        return true;
+    }
+    if (val.is_number()) {
+        auto norm = normalize_expressiveness(val.get<double>());
+        if (!norm.has_value()) {
+            err_out = "'expressiveness' must be a finite number.";
+            return false;
+        }
+        out = *norm;
+        return true;
+    }
+    err_out = "'expressiveness' must be a number or null.";
+    return false;
+}
 
 } // namespace
 
@@ -518,16 +552,12 @@ void CompanionServer::setup_routes() {
 
             if (auto it = body.find("model"); it != body.end()) {
                 if (!it->is_string()) {
-                    res.status = 400;
-                    res.set_content(json{{"ok", false}, {"error", "'model' must be a string."}}.dump(),
-                                    "application/json; charset=utf-8");
+                    send_json_error(res, 400, "'model' must be a string.");
                     return;
                 }
                 const std::string model = trim_copy(it->get<std::string>());
                 if (model.empty()) {
-                    res.status = 400;
-                    res.set_content(json{{"ok", false}, {"error", "'model' cannot be empty."}}.dump(),
-                                    "application/json; charset=utf-8");
+                    send_json_error(res, 400, "'model' cannot be empty.");
                     return;
                 }
                 cfg.model = model;
@@ -535,16 +565,12 @@ void CompanionServer::setup_routes() {
 
             if (auto it = body.find("voice_mode"); it != body.end()) {
                 if (!it->is_string()) {
-                    res.status = 400;
-                    res.set_content(json{{"ok", false}, {"error", "'voice_mode' must be a string."}}.dump(),
-                                    "application/json; charset=utf-8");
+                    send_json_error(res, 400, "'voice_mode' must be a string.");
                     return;
                 }
                 const std::string vm = trim_copy(it->get<std::string>());
                 if (!is_valid_voice_mode(vm)) {
-                    res.status = 400;
-                    res.set_content(json{{"ok", false}, {"error", "Invalid 'voice_mode' (expected 'slots' or 'callsign_pool')."}}.dump(),
-                                    "application/json; charset=utf-8");
+                    send_json_error(res, 400, "Invalid 'voice_mode' (expected 'slots' or 'callsign_pool').");
                     return;
                 }
                 cfg.voice_mode = vm;
@@ -552,9 +578,7 @@ void CompanionServer::setup_routes() {
 
             if (auto it = body.find("clean_pocket_text"); it != body.end()) {
                 if (!it->is_boolean()) {
-                    res.status = 400;
-                    res.set_content(json{{"ok", false}, {"error", "'clean_pocket_text' must be a boolean."}}.dump(),
-                                    "application/json; charset=utf-8");
+                    send_json_error(res, 400, "'clean_pocket_text' must be a boolean.");
                     return;
                 }
                 cfg.clean_pocket_text = it->get<bool>();
@@ -562,53 +586,33 @@ void CompanionServer::setup_routes() {
 
             if (auto sit = body.find("speech"); sit != body.end()) {
                 if (!sit->is_object()) {
-                    res.status = 400;
-                    res.set_content(json{{"ok", false}, {"error", "'speech' must be an object."}}.dump(),
-                                    "application/json; charset=utf-8");
+                    send_json_error(res, 400, "'speech' must be an object.");
                     return;
                 }
                 if (auto it = sit->find("expressiveness"); it != sit->end()) {
-                    if (it->is_null()) {
-                        cfg.speech.expressiveness.reset();
-                    } else if (it->is_number()) {
-                        auto norm = normalize_expressiveness(it->get<double>());
-                        if (!norm.has_value()) {
-                            res.status = 400;
-                            res.set_content(json{{"ok", false}, {"error", "'speech.expressiveness' must be a finite number."}}.dump(),
-                                            "application/json; charset=utf-8");
-                            return;
-                        }
-                        cfg.speech.expressiveness = *norm;
-                    } else {
-                        res.status = 400;
-                        res.set_content(json{{"ok", false}, {"error", "'speech.expressiveness' must be a number or null."}}.dump(),
-                                        "application/json; charset=utf-8");
+                    std::string err;
+                    if (!parse_expressiveness_json(*it, cfg.speech.expressiveness, err)) {
+                        send_json_error(res, 400, err);
                         return;
                     }
                 }
                 if (auto it = sit->find("pace"); it != sit->end()) {
                     if (!it->is_string() || !is_valid_pace(trim_copy(it->get<std::string>()))) {
-                        res.status = 400;
-                        res.set_content(json{{"ok", false}, {"error", "Invalid 'speech.pace' (expected 'normal', 'fast', or 'slow')."}}.dump(),
-                                        "application/json; charset=utf-8");
+                        send_json_error(res, 400, "Invalid 'speech.pace' (expected 'normal', 'fast', or 'slow').");
                         return;
                     }
                     cfg.speech.pace = trim_copy(it->get<std::string>());
                 }
                 if (auto it = sit->find("insert_pauses"); it != sit->end()) {
                     if (!it->is_boolean()) {
-                        res.status = 400;
-                        res.set_content(json{{"ok", false}, {"error", "'speech.insert_pauses' must be a boolean."}}.dump(),
-                                        "application/json; charset=utf-8");
+                        send_json_error(res, 400, "'speech.insert_pauses' must be a boolean.");
                         return;
                     }
                     cfg.speech.insert_pauses = it->get<bool>();
                 }
                 if (auto it = sit->find("emergency_heuristics"); it != sit->end()) {
                     if (!it->is_boolean()) {
-                        res.status = 400;
-                        res.set_content(json{{"ok", false}, {"error", "'speech.emergency_heuristics' must be a boolean."}}.dump(),
-                                        "application/json; charset=utf-8");
+                        send_json_error(res, 400, "'speech.emergency_heuristics' must be a boolean.");
                         return;
                     }
                     cfg.speech.emergency_heuristics = it->get<bool>();
@@ -617,46 +621,38 @@ void CompanionServer::setup_routes() {
 
             if (auto vit = body.find("voices"); vit != body.end()) {
                 if (!vit->is_object()) {
-                    res.status = 400;
-                    res.set_content(json{{"ok", false}, {"error", "'voices' must be an object."}}.dump(),
-                                    "application/json; charset=utf-8");
+                    send_json_error(res, 400, "'voices' must be an object.");
                     return;
                 }
                 for (auto &[slot, val] : vit->items()) {
                     if (!val.is_string()) {
-                        res.status = 400;
-                        res.set_content(json{{"ok", false}, {"error", "Each entry in 'voices' must be a string."}}.dump(),
-                                        "application/json; charset=utf-8");
+                        send_json_error(res, 400, "Each entry in 'voices' must be a string.");
                         return;
                     }
                     const std::string vid = trim_copy(val.get<std::string>());
-                    if (!vid.empty()) {
-                        cfg.voices[slot] = vid;
+                    if (vid.empty()) {
+                        send_json_error(res, 400, "Game Slot '" + slot + "' cannot be empty.");
+                        return;
                     }
+                    cfg.voices[slot] = vid;
                 }
             }
 
             if (auto pit = body.find("voice_pools"); pit != body.end()) {
                 if (!pit->is_object()) {
-                    res.status = 400;
-                    res.set_content(json{{"ok", false}, {"error", "'voice_pools' must be an object."}}.dump(),
-                                    "application/json; charset=utf-8");
+                    send_json_error(res, 400, "'voice_pools' must be an object.");
                     return;
                 }
                 if (auto it = pit->find("male"); it != pit->end()) {
                     if (!it->is_array()) {
-                        res.status = 400;
-                        res.set_content(json{{"ok", false}, {"error", "'voice_pools.male' must be an array."}}.dump(),
-                                        "application/json; charset=utf-8");
+                        send_json_error(res, 400, "'voice_pools.male' must be an array.");
                         return;
                     }
                     cfg.voice_pools.male = dedupe_nonempty_strings(*it);
                 }
                 if (auto it = pit->find("female"); it != pit->end()) {
                     if (!it->is_array()) {
-                        res.status = 400;
-                        res.set_content(json{{"ok", false}, {"error", "'voice_pools.female' must be an array."}}.dump(),
-                                        "application/json; charset=utf-8");
+                        send_json_error(res, 400, "'voice_pools.female' must be an array.");
                         return;
                     }
                     cfg.voice_pools.female = dedupe_nonempty_strings(*it);
@@ -810,11 +806,7 @@ void CompanionServer::setup_routes() {
 
         const MistralVoicesResult result = fetch_mistral_voices(api_key, options_.mistral_endpoint);
         if (!result.ok) {
-            if (result.http_status == 401 || result.http_status == 403) {
-                res.status = result.http_status;
-            } else {
-                res.status = 502;
-            }
+            res.status = upstream_error_status(result.http_status);
             res.set_content(json{
                 {"ok", false},
                 {"error", result.message},
@@ -852,9 +844,7 @@ void CompanionServer::setup_routes() {
         try {
             json body = req.body.empty() ? json::object() : json::parse(req.body);
             if (!body.is_object()) {
-                res.status = 400;
-                res.set_content(json{{"ok", false}, {"error", "Request body must be a JSON object."}}.dump(),
-                                "application/json; charset=utf-8");
+                send_json_error(res, 400, "Request body must be a JSON object.");
                 return;
             }
 
@@ -863,9 +853,7 @@ void CompanionServer::setup_routes() {
                 voice_id = trim_copy(it->get<std::string>());
             }
             if (voice_id.empty()) {
-                res.status = 400;
-                res.set_content(json{{"ok", false}, {"error", "Missing or empty 'voice_id'."}}.dump(),
-                                "application/json; charset=utf-8");
+                send_json_error(res, 400, "Missing or empty 'voice_id'.");
                 return;
             }
 
@@ -886,37 +874,29 @@ void CompanionServer::setup_routes() {
             const std::string raw_json_key = read_raw_json_api_key(paths.config_path);
             const std::string api_key = resolve_api_key_with_source(raw_json_key, options_.api_key_sources).key;
             if (api_key.empty()) {
-                res.status = 400;
-                res.set_content(json{{"ok", false}, {"error", "No Mistral API key configured."}}.dump(),
-                                "application/json; charset=utf-8");
+                send_json_error(res, 400, "No Mistral API key configured.");
                 return;
+            }
+
+            std::optional<double> expr = cfg.speech.expressiveness;
+            if (auto it = body.find("expressiveness"); it != body.end()) {
+                std::string err;
+                if (!parse_expressiveness_json(*it, expr, err)) {
+                    send_json_error(res, 400, err);
+                    return;
+                }
             }
 
             TtsRequest tts_req;
             tts_req.api_key = api_key;
             tts_req.model = cfg.model;
-            if (auto it = body.find("model"); it != body.end() && it->is_string()) {
-                std::string m = trim_copy(it->get<std::string>());
-                if (!m.empty()) tts_req.model = std::move(m);
-            }
             tts_req.voice_id = voice_id;
-            tts_req.text = text;
-            tts_req.expressiveness = cfg.speech.expressiveness;
-            if (auto it = body.find("expressiveness"); it != body.end()) {
-                if (it->is_null()) {
-                    tts_req.expressiveness.reset();
-                } else if (it->is_number()) {
-                    tts_req.expressiveness = normalize_expressiveness(it->get<double>());
-                }
-            }
+            tts_req.text = apply_text_pipeline(text, cfg.clean_pocket_text, cfg.speech);
+            tts_req.expressiveness = expr;
 
             const MistralPreviewResult result = synthesize_mistral_wav(tts_req, options_.mistral_endpoint);
             if (!result.ok) {
-                if (result.http_status == 401 || result.http_status == 403) {
-                    res.status = result.http_status;
-                } else {
-                    res.status = 502;
-                }
+                res.status = upstream_error_status(result.http_status);
                 res.set_content(json{
                     {"ok", false},
                     {"error", result.message},
@@ -932,9 +912,7 @@ void CompanionServer::setup_routes() {
             res.status = 200;
             res.set_content(std::move(wav_str), "audio/wav");
         } catch (const std::exception &e) {
-            res.status = 400;
-            res.set_content(json{{"ok", false}, {"error", e.what()}}.dump(),
-                            "application/json; charset=utf-8");
+            send_json_error(res, 400, e.what());
         }
     });
 

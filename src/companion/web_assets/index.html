@@ -515,11 +515,13 @@
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
     const $ = (id) => document.getElementById(id);
 
-    function setToast(msg, kind = '') {
-      const el = $('toast');
+    function setToastById(id, msg, kind = '') {
+      const el = $(id);
       el.textContent = msg || '';
       el.className = 'toast' + (kind ? ' ' + kind : '');
     }
+
+    function setToast(msg, kind = '') { setToastById('toast', msg, kind); }
 
     function badgeClass(status) {
       if (status === 'mistral_voice_active') return 'badge ok';
@@ -583,11 +585,7 @@
       return { ok: res.ok, data: await res.json() };
     }
 
-    function setConfigToast(msg, kind = '') {
-      const el = $('configToast');
-      el.textContent = msg || '';
-      el.className = 'toast' + (kind ? ' ' + kind : '');
-    }
+    function setConfigToast(msg, kind = '') { setToastById('configToast', msg, kind); }
 
     function sourceLabel(src) {
       if (src === 'credential_manager') return 'Windows Credential Manager';
@@ -612,17 +610,8 @@
     let femalePool = [];
     let lastPreviewUrl = null;
 
-    function setVoiceSettingsToast(msg, kind = '') {
-      const el = $('voiceSettingsToast');
-      el.textContent = msg || '';
-      el.className = 'toast' + (kind ? ' ' + kind : '');
-    }
-
-    function setPreviewToast(msg, kind = '') {
-      const el = $('previewToast');
-      el.textContent = msg || '';
-      el.className = 'toast' + (kind ? ' ' + kind : '');
-    }
+    function setVoiceSettingsToast(msg, kind = '') { setToastById('voiceSettingsToast', msg, kind); }
+    function setPreviewToast(msg, kind = '') { setToastById('previewToast', msg, kind); }
 
     function escapeHtml(str) {
       return String(str ?? '')
@@ -1055,47 +1044,64 @@
       $(id).addEventListener(id === 'voiceSearchInput' ? 'input' : 'change', renderVoicesTable);
     });
 
-    $('addMalePoolBtn').addEventListener('click', () => {
-      const id = $('addMalePoolInput').value.trim();
-      if (!id) return;
-      if (!malePool.includes(id)) malePool.push(id);
-      $('addMalePoolInput').value = '';
-      renderPools();
-      renderVoicesTable();
-    });
+    function bindPoolAddButton(btnId, inputId, poolName) {
+      $(btnId).addEventListener('click', () => {
+        const inp = $(inputId);
+        const id = inp.value.trim();
+        if (!id) return;
+        const list = poolName === 'male' ? malePool : femalePool;
+        if (!list.includes(id)) list.push(id);
+        inp.value = '';
+        renderPools();
+        renderVoicesTable();
+      });
+    }
 
-    $('addFemalePoolBtn').addEventListener('click', () => {
-      const id = $('addFemalePoolInput').value.trim();
-      if (!id) return;
-      if (!femalePool.includes(id)) femalePool.push(id);
-      $('addFemalePoolInput').value = '';
-      renderPools();
-      renderVoicesTable();
-    });
+    bindPoolAddButton('addMalePoolBtn', 'addMalePoolInput', 'male');
+    bindPoolAddButton('addFemalePoolBtn', 'addFemalePoolInput', 'female');
+
+    function readClampedExpressiveness() {
+      if (!$('exprEnabledChk').checked) return { ok: true, value: null };
+      const raw = parseFloat($('exprNumber').value);
+      if (!Number.isFinite(raw)) return { ok: false, error: 'Enter a valid number between 1.0 and 4.0 for expressiveness.' };
+      const clamped = Math.min(4.0, Math.max(1.0, raw));
+      $('exprNumber').value = String(clamped);
+      $('exprRange').value = String(clamped);
+      return { ok: true, value: clamped };
+    }
 
     $('exprEnabledChk').addEventListener('change', syncExprControls);
     $('exprRange').addEventListener('input', () => { $('exprNumber').value = $('exprRange').value; });
     $('exprNumber').addEventListener('input', () => {
       const v = parseFloat($('exprNumber').value);
-      if (!Number.isNaN(v)) $('exprRange').value = String(Math.min(4.0, Math.max(1.0, v)));
+      if (Number.isFinite(v)) $('exprRange').value = String(Math.min(4.0, Math.max(1.0, v)));
     });
 
     $('saveVoiceSettingsBtn').addEventListener('click', async () => {
       const voice_mode = document.querySelector('input[name="voiceMode"]:checked')?.value || 'callsign_pool';
       const voices = {};
-      GAME_SLOTS.forEach((slot) => {
+      for (const slot of GAME_SLOTS) {
         const val = $('slot_' + slot).value.trim();
-        if (val) voices[slot] = val;
-      });
-      const exprEnabled = $('exprEnabledChk').checked;
-      const exprVal = exprEnabled ? parseFloat($('exprNumber').value) : null;
+        if (!val) {
+          setVoiceSettingsToast(`Game Slot "${slot}" cannot be empty.`, 'err');
+          $('slot_' + slot).focus();
+          return;
+        }
+        voices[slot] = val;
+      }
+      const exprRes = readClampedExpressiveness();
+      if (!exprRes.ok) {
+        setVoiceSettingsToast(exprRes.error, 'err');
+        $('exprNumber').focus();
+        return;
+      }
       const payload = {
         voice_mode,
         clean_pocket_text: $('cleanPocketTextChk').checked,
         voices,
         voice_pools: { male: malePool, female: femalePool },
         speech: {
-          expressiveness: exprVal,
+          expressiveness: exprRes.value,
           pace: $('paceSelect').value,
           insert_pauses: $('insertPausesChk').checked,
           emergency_heuristics: $('emergencyHeuristicsChk').checked,
