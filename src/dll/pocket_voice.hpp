@@ -3,6 +3,7 @@
 #include "core/config.hpp"
 #include "core/credentials.hpp"
 #include "core/tts_transport.hpp"
+#include "core/voice_router.hpp"
 
 #include <chrono>
 #include <condition_variable>
@@ -31,6 +32,7 @@ enum VoiceStatus : int64_t {
 struct Job {
     int64_t id = 0;
     std::string voice;
+    std::string mistral_voice;
     std::string text;
     VoiceStatus status = STATUS_WAITING;
     std::vector<uint8_t> pcm;
@@ -96,6 +98,7 @@ private:
     std::filesystem::file_time_type last_config_write_time_{};
     bool has_last_config_write_time_ = false;
     std::shared_ptr<ITtsTransport> transport_;
+    VoiceRouter voice_router_;
     std::vector<std::string> registered_voices_;
     std::unordered_map<int64_t, std::shared_ptr<Job>> jobs_;
     std::deque<int64_t> queue_;

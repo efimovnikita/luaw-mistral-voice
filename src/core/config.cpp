@@ -1,4 +1,5 @@
 #include "core/config.hpp"
+#include "core/voice_router.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -205,7 +206,15 @@ bool MistralConfig::load_from_file(const fs::path &cfg_path,
             json_api_key = it->get<std::string>();
         }
         load_nonempty_str("model", parsed.model);
-        load_nonempty_str("voice_mode", parsed.voice_mode);
+        if (auto it = j.find("voice_mode"); it != j.end() && it->is_string()) {
+            std::string val = it->get<std::string>();
+            if (is_valid_voice_mode(val)) {
+                parsed.voice_mode = std::move(val);
+            } else {
+                log_line(log_dir, "WARN: invalid voice_mode '" + val +
+                         "', keeping '" + parsed.voice_mode + "'");
+            }
+        }
 
         if (auto it = j.find("cache_dir"); it != j.end() && it->is_string()) {
             parsed.cache_dir = it->get<std::string>();

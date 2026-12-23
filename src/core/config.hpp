@@ -28,6 +28,13 @@ struct VoicePoolsConfig {
         "gb_jane_neutral",
         "gb_jane_confident",
     };
+
+    bool operator==(const VoicePoolsConfig &other) const {
+        return male == other.male && female == other.female;
+    }
+    bool operator!=(const VoicePoolsConfig &other) const {
+        return !(*this == other);
+    }
 };
 
 struct StoragePaths {

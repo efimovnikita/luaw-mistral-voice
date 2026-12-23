@@ -120,7 +120,12 @@ void PocketVoice::maybe_reload_config_locked() {
         return;
     }
 
+    bool pools_changed = (next->voice_pools != cfg_->voice_pools);
     cfg_ = next;
+    if (pools_changed) {
+        voice_router_.sync_pools(cfg_->voice_pools);
+        log_line(storage_paths_.log_dir, "[RELOAD] voice_pools changed; reset Callsign Binding table");
+    }
     update_cache_path_locked();
 
     log_line(storage_paths_.log_dir,
@@ -162,6 +167,7 @@ void PocketVoice::say(int64_t id, const std::string &text, const std::string &vo
         job->id = id;
         job->voice = voice;
         job->text = cfg_->clean_pocket_text ? clean_pocket_rewrites(text) : text;
+        job->mistral_voice = voice_router_.resolve_voice(voice, job->text, *cfg_);
         job->status = STATUS_WAITING;
         jobs_[id] = job;
         queue_.push_back(id);
@@ -256,12 +262,8 @@ void PocketVoice::worker_loop() {
 
         auto t0 = std::chrono::steady_clock::now();
 
-        // Resolve Mistral voice_id
-        std::string mistral_voice = "en_paul_neutral";
-        auto vit = cfg->voices.find(job->voice);
-        if (vit != cfg->voices.end() && !vit->second.empty()) {
-            mistral_voice = vit->second;
-        }
+        // Use Mistral voice_id resolved when the job was queued
+        const std::string &mistral_voice = job->mistral_voice;
 
         std::vector<uint8_t> pcm;
         bool ok = false;

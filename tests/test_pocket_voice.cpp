@@ -2,6 +2,7 @@
 #include "core/credentials.hpp"
 #include "core/disk_cache.hpp"
 #include "core/tts_transport.hpp"
+#include "core/voice_router.hpp"
 #include "dll/pocket_voice.hpp"
 
 #include <atomic>
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -139,6 +141,7 @@ void test_say_synthesizes_and_caches_pcm() {
     write_config(dll_dir, R"({
   "api_key": "test-key-123",
   "model": "voxtral-mini-tts-2603",
+  "voice_mode": "slots",
   "cache_enabled": true,
   "cache_dir": "cache",
   "clean_pocket_text": true,
@@ -452,15 +455,201 @@ void test_cache_key_is_deterministic_128bit_hex() {
     CHECK(h1 != h3);
 }
 
+void test_extract_callsign_and_normalization() {
+    CHECK(luaw::extract_callsign("United 412, cleared to land runway 27L") == "united 412");
+    CHECK(luaw::extract_callsign("Lufthansa 804 Heavy cleared for takeoff") == "lufthansa 804 heavy");
+    CHECK(luaw::extract_callsign("Speedbird 12A, line up and wait") == "speedbird 12a");
+    CHECK(luaw::extract_callsign("November 4 2 8 Bravo, ready for departure") == "november 4 2 8 bravo");
+    CHECK(luaw::extract_callsign("Skyhawk 72A taxi to holding point Alpha") == "skyhawk 72a");
+    CHECK(luaw::extract_callsign("Cessna 182, contact tower 118.1") == "cessna 182");
+    CHECK(luaw::extract_callsign("Cleared to land runway 27L, United 412.") == "united 412");
+    CHECK(luaw::extract_callsign("Hold short of runway 24L Lufthansa 804 Heavy") == "lufthansa 804 heavy");
+    CHECK(luaw::extract_callsign("UNITED   412") == "united 412");
+    CHECK(luaw::extract_callsign("Air France 123, climb and maintain 5000") == "air france 123");
+
+    // Phrases without callsigns must return empty
+    CHECK(luaw::extract_callsign("Roger") == "");
+    CHECK(luaw::extract_callsign("Unable") == "");
+    CHECK(luaw::extract_callsign("Wilco") == "");
+    CHECK(luaw::extract_callsign("Say again") == "");
+    CHECK(luaw::extract_callsign("Holding short of runway 27L") == "");
+    CHECK(luaw::extract_callsign("Information Alpha, wind 270 at 8, visibility 10, altimeter 2992, landing runway 27L") == "");
+    CHECK(luaw::extract_callsign("Climb and maintain flight level 240, squawk 1200") == "");
+}
+
+void test_voice_router_gender_shuffle_bag_and_fallbacks() {
+    CHECK(luaw::slot_gender("george") == luaw::VoiceGender::Male);
+    CHECK(luaw::slot_gender("michael") == luaw::VoiceGender::Male);
+    CHECK(luaw::slot_gender("bill_boerst") == luaw::VoiceGender::Male);
+    CHECK(luaw::slot_gender("eve") == luaw::VoiceGender::Female);
+    CHECK(luaw::slot_gender("mary") == luaw::VoiceGender::Female);
+    CHECK(luaw::slot_gender("jane") == luaw::VoiceGender::Female);
+    CHECK(luaw::slot_gender("unknown_slot") == luaw::VoiceGender::Male);
+
+    CHECK(luaw::is_valid_voice_mode("callsign_pool"));
+    CHECK(luaw::is_valid_voice_mode("slots"));
+    CHECK(!luaw::is_valid_voice_mode("invalid"));
+
+    luaw::MistralConfig cfg;
+    cfg.voice_mode = "callsign_pool";
+    cfg.voice_pools.male = {"m1", "m2", "m3"};
+    cfg.voice_pools.female = {"f1", "f2"};
+    cfg.voices["george"] = "slot_male";
+    cfg.voices["eve"] = "slot_female";
+
+    luaw::VoiceRouter router(42);
+
+    // Sticky callsign binding + no repeats within a single deck cycle
+    std::string u1 = router.resolve_voice("george", "United 412, ready", cfg);
+    std::string u2 = router.resolve_voice("michael", "UNITED 412, line up and wait", cfg);
+    std::string l1 = router.resolve_voice("george", "Lufthansa 804 Heavy, cleared", cfg);
+    std::string s1 = router.resolve_voice("bill_boerst", "Speedbird 12A, roger", cfg);
+
+    CHECK(u1 == u2);
+    CHECK(std::set<std::string>({u1, l1, s1}).size() == 3);
+    CHECK(std::set<std::string>({"m1", "m2", "m3"}).count(u1) == 1);
+
+    // Exhausting the male deck reshuffles and continues without errors
+    std::string n1 = router.resolve_voice("george", "November 4 2 8 Bravo, taxi", cfg);
+    CHECK(std::set<std::string>({"m1", "m2", "m3"}).count(n1) == 1);
+
+    // Female pool is independent
+    std::string f_a = router.resolve_voice("eve", "Delta 101, cleared", cfg);
+    std::string f_b = router.resolve_voice("jane", "Skyhawk 72A, taxi", cfg);
+    CHECK(f_a != f_b);
+    CHECK(std::set<std::string>({"f1", "f2"}).count(f_a) == 1);
+    CHECK(std::set<std::string>({"f1", "f2"}).count(f_b) == 1);
+
+    // Phrase without callsign falls back to voices[slot]
+    CHECK(router.resolve_voice("george", "Roger", cfg) == "slot_male");
+    CHECK(router.resolve_voice("eve", "Unable", cfg) == "slot_female");
+
+    // Slots mode preserves exact 1-to-1 slot mapping even when a callsign is present
+    cfg.voice_mode = "slots";
+    CHECK(router.resolve_voice("george", "United 412, ready", cfg) == "slot_male");
+    CHECK(router.resolve_voice("eve", "Delta 101, cleared", cfg) == "slot_female");
+
+    // Empty female pool falls back to non-empty male pool
+    cfg.voice_mode = "callsign_pool";
+    cfg.voice_pools.female.clear();
+    router.reset();
+    std::string fb_male = router.resolve_voice("eve", "Delta 202, cleared", cfg);
+    CHECK(std::set<std::string>({"m1", "m2", "m3"}).count(fb_male) == 1);
+
+    // Both pools empty falls back to voices[slot]
+    cfg.voice_pools.male.clear();
+    router.reset();
+    CHECK(router.resolve_voice("george", "United 412, ready", cfg) == "slot_male");
+    CHECK(router.resolve_voice("eve", "Delta 202, cleared", cfg) == "slot_female");
+}
+
+void test_pocket_voice_callsign_pool_and_hot_reload_reset() {
+    TempDir tmp("callsign_pool");
+    const fs::path dll_dir = tmp.path / L"game";
+    fs::create_directories(dll_dir);
+
+    auto opts = make_isolated_options(tmp, std::chrono::milliseconds(1500));
+    const fs::path cfg_path = opts.storage_env.appdata_dir / L"luaw-mistral-voice" / L"mistral_voice.json";
+
+    write_text_file(cfg_path, R"({
+  "schema_version": 2,
+  "api_key": "pool-key",
+  "model": "voxtral-mini-tts-3-1",
+  "voice_mode": "callsign_pool",
+  "cache_enabled": false,
+  "voices": {
+    "george": "slot_george"
+  },
+  "voice_pools": {
+    "male": ["pool_m1", "pool_m2"],
+    "female": ["pool_f1"]
+  }
+})");
+
+    auto stub = std::make_shared<StubTtsTransport>(make_test_pcm_24k_16bit_mono(240));
+    luaw::PocketVoice pv(dll_dir, stub, opts);
+    pv.start();
+    CHECK(pv.ready());
+
+    // First callsign gets one of the pool voices; second callsign gets the other
+    pv.say(1, "United 412, ready", "george");
+    CHECK(wait_for_terminal(pv, 1));
+    std::string v_united_1 = stub->last_request().voice_id;
+    CHECK(v_united_1 == "pool_m1" || v_united_1 == "pool_m2");
+
+    pv.say(2, "Lufthansa 804 Heavy, cleared", "george");
+    CHECK(wait_for_terminal(pv, 2));
+    std::string v_lufthansa = stub->last_request().voice_id;
+    CHECK(v_lufthansa == "pool_m1" || v_lufthansa == "pool_m2");
+    CHECK(v_lufthansa != v_united_1);
+
+    // Repeating United 412 stays sticky
+    pv.say(3, "United 412, line up and wait", "george");
+    CHECK(wait_for_terminal(pv, 3));
+    CHECK(stub->last_request().voice_id == v_united_1);
+
+    // Phrase without callsign falls back to voices[slot]
+    pv.say(4, "Roger", "george");
+    CHECK(wait_for_terminal(pv, 4));
+    CHECK(stub->last_request().voice_id == "slot_george");
+
+    // Hot-reload with modified voice_pools must reset Callsign Binding
+    auto orig_mtime = fs::last_write_time(cfg_path);
+    write_text_file(cfg_path, R"({
+  "schema_version": 2,
+  "api_key": "pool-key",
+  "model": "voxtral-mini-tts-3-1",
+  "voice_mode": "callsign_pool",
+  "cache_enabled": false,
+  "voices": {
+    "george": "slot_george"
+  },
+  "voice_pools": {
+    "male": ["pool_m3"],
+    "female": ["pool_f1"]
+  }
+})");
+    fs::last_write_time(cfg_path, orig_mtime + std::chrono::seconds(2));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+    pv.say(5, "United 412, taxi", "george");
+    CHECK(wait_for_terminal(pv, 5));
+    CHECK(stub->last_request().voice_id == "pool_m3");
+
+    pv.shutdown();
+}
+
+void test_config_rejects_invalid_voice_mode() {
+    TempDir tmp("invalid_mode");
+    const fs::path cfg_path = tmp.path / L"mistral_voice.json";
+    write_text_file(cfg_path, R"({
+  "api_key": "k",
+  "voice_mode": "bogus_mode"
+})");
+
+    luaw::ApiKeySources empty_sources;
+    empty_sources.read_credential = []() { return std::string{}; };
+    empty_sources.read_process_env = []() { return std::string{}; };
+    empty_sources.read_hkcu_env = []() { return std::string{}; };
+
+    luaw::MistralConfig cfg;
+    CHECK(cfg.load_from_file(cfg_path, tmp.path, empty_sources));
+    CHECK(cfg.voice_mode == "callsign_pool");
+}
+
 } // namespace
 
 int main() {
     test_cache_key_is_deterministic_128bit_hex();
     test_extract_wav_pcm_parses_standard_header();
     test_config_v2_defaults_and_v1_compat();
+    test_config_rejects_invalid_voice_mode();
     test_storage_paths_appdata_and_portable_mode();
     test_api_key_priority();
+    test_extract_callsign_and_normalization();
+    test_voice_router_gender_shuffle_bag_and_fallbacks();
     test_say_synthesizes_and_caches_pcm();
+    test_pocket_voice_callsign_pool_and_hot_reload_reset();
     test_hot_reload_and_broken_json_and_add_voice_log();
 
     if (g_failures == 0) {
