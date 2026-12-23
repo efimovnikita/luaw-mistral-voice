@@ -13,6 +13,7 @@ include(CTest)
 
 add_library(luaw_core STATIC
     src/core/config.cpp
+    src/core/credentials.cpp
     src/core/text_pipeline.cpp
     src/core/disk_cache.cpp
     src/core/tts_transport.cpp

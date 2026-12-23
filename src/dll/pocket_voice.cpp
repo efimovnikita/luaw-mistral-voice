@@ -8,8 +8,13 @@ namespace fs = std::filesystem;
 
 namespace luaw {
 
-PocketVoice::PocketVoice(fs::path base_dir, std::shared_ptr<ITtsTransport> transport)
+PocketVoice::PocketVoice(fs::path base_dir,
+                         std::shared_ptr<ITtsTransport> transport,
+                         PocketVoiceOptions options)
     : base_dir_(base_dir.empty() ? fs::current_path() : std::move(base_dir)),
+      options_(std::move(options)),
+      storage_paths_(resolve_storage_paths(base_dir_, options_.storage_env)),
+      cfg_(std::make_shared<MistralConfig>()),
       transport_(transport ? std::move(transport) : std::make_shared<WinHttpTtsTransport>()) {}
 
 PocketVoice::~PocketVoice() {
@@ -17,8 +22,13 @@ PocketVoice::~PocketVoice() {
 }
 
 void PocketVoice::add_voice(const std::string &name) {
-    std::lock_guard<std::mutex> lk(mu_);
-    registered_voices_.push_back(name);
+    fs::path log_dir;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        registered_voices_.push_back(name);
+        log_dir = storage_paths_.log_dir;
+    }
+    log_line(log_dir, "[VOICE] add_voice: " + name);
 }
 
 void PocketVoice::start() {
@@ -26,20 +36,36 @@ void PocketVoice::start() {
     std::lock_guard<std::mutex> lk(mu_);
     if (started_) return;
 
-    cfg_.load_or_create(base_dir_);
+    storage_paths_ = resolve_storage_paths(base_dir_, options_.storage_env);
 
-    if (cfg_.api_key.empty()) {
+    auto loaded = std::make_shared<MistralConfig>();
+    bool ok = loaded->load_or_create_at(storage_paths_.config_path,
+                                        storage_paths_.log_dir,
+                                        options_.key_sources);
+    if (!ok) {
+        // Keep defaults with resolved fallback key so startup can still proceed if env/credman has a key.
+        loaded->api_key = resolve_api_key("", options_.key_sources);
+    }
+    cfg_ = loaded;
+
+    std::error_code mtime_ec;
+    auto mtime = fs::last_write_time(storage_paths_.config_path, mtime_ec);
+    if (!mtime_ec) {
+        last_config_write_time_ = mtime;
+        has_last_config_write_time_ = true;
+    } else {
+        has_last_config_write_time_ = false;
+    }
+    last_reload_check_ = std::chrono::steady_clock::now();
+
+    if (cfg_->api_key.empty()) {
         failed_ = true;
-        error_ = "MISTRAL_API_KEY is not set (set env var or api_key in mistral_voice.json).";
-        log_line(base_dir_, "ERROR: " + error_);
+        error_ = "MISTRAL_API_KEY is not set (set api_key in mistral_voice.json, Windows Credential Manager, or env var).";
+        log_line(storage_paths_.log_dir, "ERROR: " + error_);
         return;
     }
 
-    if (cfg_.cache_enabled) {
-        cache_path_ = base_dir_ / fs::u8path(cfg_.cache_dir);
-        std::error_code ec;
-        fs::create_directories(cache_path_, ec);
-    }
+    update_cache_path_locked();
 
     shutdown_flag_ = false;
     started_ = true;
@@ -52,8 +78,55 @@ void PocketVoice::start() {
         workers_.emplace_back([this]() { worker_loop(); });
     }
 
-    log_line(base_dir_, "Initialized Mistral Voxtral TTS (model=" + cfg_.model +
-                        ", cache=" + (cfg_.cache_enabled ? "on" : "off") + ")");
+    log_line(storage_paths_.log_dir,
+             "Initialized Mistral Voxtral TTS (model=" + cfg_->model +
+             ", mode=" + (storage_paths_.portable_mode ? "portable" : "appdata") +
+             ", voice_mode=" + cfg_->voice_mode +
+             ", cache=" + (cfg_->cache_enabled ? "on" : "off") + ")");
+}
+
+void PocketVoice::update_cache_path_locked() {
+    if (cfg_->cache_enabled) {
+        cache_path_ = cfg_->resolve_cache_path(storage_paths_);
+        std::error_code dir_ec;
+        fs::create_directories(cache_path_, dir_ec);
+    } else {
+        cache_path_.clear();
+    }
+}
+
+void PocketVoice::maybe_reload_config_locked() {
+    auto now = std::chrono::steady_clock::now();
+    if (now - last_reload_check_ < options_.reload_interval) {
+        return;
+    }
+    last_reload_check_ = now;
+
+    std::error_code ec;
+    auto mtime = fs::last_write_time(storage_paths_.config_path, ec);
+    if (ec) {
+        return;
+    }
+    if (has_last_config_write_time_ && mtime == last_config_write_time_) {
+        return;
+    }
+
+    last_config_write_time_ = mtime;
+    has_last_config_write_time_ = true;
+
+    auto next = std::make_shared<MistralConfig>();
+    if (!next->load_from_file(storage_paths_.config_path, storage_paths_.log_dir, options_.key_sources)) {
+        // Keep previous valid config on parse/IO error; error already logged.
+        return;
+    }
+
+    cfg_ = next;
+    update_cache_path_locked();
+
+    log_line(storage_paths_.log_dir,
+             "[RELOAD] Reloaded config (model=" + cfg_->model +
+             ", voice_mode=" + cfg_->voice_mode +
+             ", cache=" + (cfg_->cache_enabled ? "on" : "off") + ")");
 }
 
 bool PocketVoice::ready() const {
@@ -78,16 +151,17 @@ double PocketVoice::load_seconds() const {
 
 std::string PocketVoice::runtime_version() const {
     std::lock_guard<std::mutex> lk(mu_);
-    return "Mistral Voxtral TTS (" + cfg_.model + ")";
+    return "Mistral Voxtral TTS (" + cfg_->model + ")";
 }
 
 void PocketVoice::say(int64_t id, const std::string &text, const std::string &voice) {
     {
         std::lock_guard<std::mutex> lk(mu_);
+        maybe_reload_config_locked();
         auto job = std::make_shared<Job>();
         job->id = id;
         job->voice = voice;
-        job->text = cfg_.clean_pocket_text ? clean_pocket_rewrites(text) : text;
+        job->text = cfg_->clean_pocket_text ? clean_pocket_rewrites(text) : text;
         job->status = STATUS_WAITING;
         jobs_[id] = job;
         queue_.push_back(id);
@@ -135,9 +209,13 @@ void PocketVoice::cancel_pending_jobs_locked() {
 }
 
 void PocketVoice::stop() {
-    std::lock_guard<std::mutex> lk(mu_);
-    cancel_pending_jobs_locked();
-    log_line(base_dir_, "[STOP]  cleared pending jobs (workers kept alive)");
+    fs::path log_dir;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        cancel_pending_jobs_locked();
+        log_dir = storage_paths_.log_dir;
+    }
+    log_line(log_dir, "[STOP]  cleared pending jobs (workers kept alive)");
 }
 
 void PocketVoice::shutdown() {
@@ -157,6 +235,9 @@ void PocketVoice::shutdown() {
 void PocketVoice::worker_loop() {
     while (true) {
         std::shared_ptr<Job> job;
+        std::shared_ptr<const MistralConfig> cfg;
+        fs::path cache_path;
+        fs::path log_dir;
         bool should_exit = false;
         {
             std::unique_lock<std::mutex> lk(mu_);
@@ -168,14 +249,17 @@ void PocketVoice::worker_loop() {
             if (it == jobs_.end() || it->second->status == STATUS_STOPPED) continue;
             job = it->second;
             job->status = STATUS_MAKING;
+            cfg = cfg_;
+            cache_path = cache_path_;
+            log_dir = storage_paths_.log_dir;
         }
 
         auto t0 = std::chrono::steady_clock::now();
 
         // Resolve Mistral voice_id
         std::string mistral_voice = "en_paul_neutral";
-        auto vit = cfg_.voices.find(job->voice);
-        if (vit != cfg_.voices.end() && !vit->second.empty()) {
+        auto vit = cfg->voices.find(job->voice);
+        if (vit != cfg->voices.end() && !vit->second.empty()) {
             mistral_voice = vit->second;
         }
 
@@ -184,9 +268,9 @@ void PocketVoice::worker_loop() {
         bool from_cache = false;
         fs::path cache_file;
 
-        if (cfg_.cache_enabled) {
-            std::string key = cfg_.model + "|" + mistral_voice + "|" + job->text;
-            cache_file = cache_path_ / (fnv1a_hex(key) + ".pcm");
+        if (cfg->cache_enabled && !cache_path.empty()) {
+            std::string key = cfg->model + "|" + mistral_voice + "|" + job->text;
+            cache_file = cache_path / (fnv1a_hex(key) + ".pcm");
             if (read_cache_pcm(cache_file, pcm)) {
                 ok = true;
                 from_cache = true;
@@ -195,7 +279,7 @@ void PocketVoice::worker_loop() {
 
         std::string err;
         if (!ok) {
-            TtsRequest req{cfg_.api_key, cfg_.model, mistral_voice, job->text};
+            TtsRequest req{cfg->api_key, cfg->model, mistral_voice, job->text};
             for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
                 {
                     std::lock_guard<std::mutex> lk(mu_);
@@ -205,7 +289,7 @@ void PocketVoice::worker_loop() {
                 if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 ok = transport_->synthesize(req, pcm, err);
             }
-            if (ok && cfg_.cache_enabled && !cache_file.empty()) {
+            if (ok && cfg->cache_enabled && !cache_file.empty()) {
                 write_cache_pcm(cache_file, pcm);
             }
         }
@@ -228,11 +312,11 @@ void PocketVoice::worker_loop() {
 
         if (ok) {
             double dur_sec = static_cast<double>(pcm_bytes) / (24000.0 * 2.0);
-            log_line(base_dir_, (from_cache ? "[CACHE] " : "[API]   ") + job->voice + "->" + mistral_voice +
+            log_line(log_dir, (from_cache ? "[CACHE] " : "[API]   ") + job->voice + "->" + mistral_voice +
                      " (" + std::to_string(dur_sec).substr(0, 4) + "s in " +
                      std::to_string(elapsed).substr(0, 4) + "s): " + job->text);
         } else {
-            log_line(base_dir_, "[FAIL]  " + job->voice + "->" + mistral_voice + ": " + err);
+            log_line(log_dir, "[FAIL]  " + job->voice + "->" + mistral_voice + ": " + err);
         }
     }
 }

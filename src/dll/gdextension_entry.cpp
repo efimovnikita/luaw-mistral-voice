@@ -426,10 +426,10 @@ void pv_method_call(void *method_userdata,
                 int64_t id = variant_to_int64(p_args[0]);
                 std::string text = variant_to_std_string(p_args[1]);
                 std::string voice = variant_to_std_string(p_args[2]);
-                luaw::log_line(pv->base_dir(), "[SAY]   id=" + std::to_string(id) + " voice=" + voice + " text=" + text);
+                luaw::log_line(pv->log_dir(), "[SAY]   id=" + std::to_string(id) + " voice=" + voice + " text=" + text);
                 pv->say(id, text, voice);
             } else {
-                luaw::log_line(pv->base_dir(), "[SAY]   unexpected argc=" + std::to_string(p_argument_count));
+                luaw::log_line(pv->log_dir(), "[SAY]   unexpected argc=" + std::to_string(p_argument_count));
             }
             g_api.variant_new_nil(r_return);
             break;

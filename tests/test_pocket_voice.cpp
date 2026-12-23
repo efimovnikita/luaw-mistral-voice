@@ -1,6 +1,8 @@
-#include "dll/pocket_voice.hpp"
+#include "core/config.hpp"
+#include "core/credentials.hpp"
 #include "core/disk_cache.hpp"
 #include "core/tts_transport.hpp"
+#include "dll/pocket_voice.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -90,9 +92,33 @@ struct TempDir {
     }
 };
 
+void write_text_file(const fs::path &file_path, const std::string &content) {
+    fs::create_directories(file_path.parent_path());
+    std::ofstream out(file_path, std::ios::binary | std::ios::trunc);
+    out << content;
+}
+
 void write_config(const fs::path &dir, const std::string &json_text) {
-    std::ofstream out(dir / L"mistral_voice.json");
-    out << json_text;
+    write_text_file(dir / L"mistral_voice.json", json_text);
+}
+
+std::string read_text_file(const fs::path &file_path) {
+    std::ifstream in(file_path);
+    if (!in) return "";
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+}
+
+luaw::PocketVoiceOptions make_isolated_options(const TempDir &tmp,
+                                               std::chrono::milliseconds reload_interval = std::chrono::milliseconds(1500)) {
+    luaw::PocketVoiceOptions opts;
+    opts.storage_env.appdata_dir = tmp.path / L"appdata";
+    opts.storage_env.localappdata_dir = tmp.path / L"localappdata";
+    opts.key_sources.read_credential = []() { return std::string{}; };
+    opts.key_sources.read_process_env = []() { return std::string{}; };
+    opts.key_sources.read_hkcu_env = []() { return std::string{}; };
+    opts.reload_interval = reload_interval;
+    return opts;
 }
 
 bool wait_for_terminal(luaw::PocketVoice &pv, int64_t id, int timeout_ms = 5000) {
@@ -109,7 +135,8 @@ bool wait_for_terminal(luaw::PocketVoice &pv, int64_t id, int timeout_ms = 5000)
 
 void test_say_synthesizes_and_caches_pcm() {
     TempDir tmp("say_cache");
-    write_config(tmp.path, R"({
+    const fs::path dll_dir = tmp.path / L"game";
+    write_config(dll_dir, R"({
   "api_key": "test-key-123",
   "model": "voxtral-mini-tts-2603",
   "cache_enabled": true,
@@ -123,7 +150,7 @@ void test_say_synthesizes_and_caches_pcm() {
     const std::vector<uint8_t> expected_pcm = make_test_pcm_24k_16bit_mono(2400); // 100ms @ 24kHz 16-bit mono
     auto stub = std::make_shared<StubTtsTransport>(expected_pcm);
 
-    luaw::PocketVoice pv(tmp.path, stub);
+    luaw::PocketVoice pv(dll_dir, stub, make_isolated_options(tmp));
     pv.add_voice("george");
     pv.start();
 
@@ -151,9 +178,9 @@ void test_say_synthesizes_and_caches_pcm() {
     CHECK(req.voice_id == "gb_oliver_neutral");
     CHECK(req.text == "Lufthansa 804 cleared for takeoff");
 
-    // Verify .pcm cache file exists in temp cache dir
+    // Verify .pcm cache file exists in relative cache dir next to portable config
     size_t pcm_files = 0;
-    for (const auto &entry : fs::directory_iterator(tmp.path / L"cache")) {
+    for (const auto &entry : fs::directory_iterator(dll_dir / L"cache")) {
         if (entry.path().extension() == ".pcm") {
             ++pcm_files;
             CHECK(entry.file_size() == expected_pcm.size());
@@ -184,6 +211,197 @@ void test_say_synthesizes_and_caches_pcm() {
     CHECK(wait_for_terminal(pv, 3));
     CHECK(pv.status(3) == luaw::STATUS_MADE);
     CHECK(pv.take(3) == expected_pcm);
+
+    pv.shutdown();
+}
+
+void test_config_v2_defaults_and_v1_compat() {
+    TempDir tmp("cfg_v1");
+
+    // Defaults must use voxtral-mini-tts-3-1 and schema v2
+    luaw::MistralConfig def;
+    CHECK(def.schema_version == 2);
+    CHECK(def.model == "voxtral-mini-tts-3-1");
+    CHECK(def.voice_mode == "callsign_pool");
+    CHECK(def.cache_enabled);
+    CHECK(def.cache_max_mb == 100);
+    CHECK(def.cache_dir.empty());
+    CHECK(def.clean_pocket_text);
+    CHECK(!def.speech.expressiveness.has_value());
+    CHECK(def.speech.pace == "normal");
+    CHECK(!def.speech.insert_pauses);
+    CHECK(!def.speech.emergency_heuristics);
+    CHECK(!def.voice_pools.male.empty());
+    CHECK(!def.voice_pools.female.empty());
+
+    // Loading a v1 config without new fields must succeed with safe v2 defaults
+    const fs::path v1_path = tmp.path / L"mistral_voice.json";
+    write_text_file(v1_path, R"({
+  "api_key": "v1-key",
+  "cache_enabled": false,
+  "cache_dir": "mistral_voice_cache",
+  "voices": {
+    "george": "custom_george"
+  }
+})");
+
+    luaw::ApiKeySources empty_sources;
+    empty_sources.read_credential = []() { return std::string{}; };
+    empty_sources.read_process_env = []() { return std::string{}; };
+    empty_sources.read_hkcu_env = []() { return std::string{}; };
+
+    luaw::MistralConfig cfg;
+    CHECK(cfg.load_from_file(v1_path, tmp.path, empty_sources));
+    CHECK(cfg.api_key == "v1-key");
+    CHECK(cfg.model == "voxtral-mini-tts-3-1");
+    CHECK(cfg.voice_mode == "callsign_pool");
+    CHECK(!cfg.cache_enabled);
+    CHECK(cfg.cache_max_mb == 100);
+    CHECK(cfg.cache_dir == "mistral_voice_cache");
+    CHECK(cfg.voices["george"] == "custom_george");
+    CHECK(cfg.voices["jane"] == "gb_jane_neutral");
+    CHECK(!cfg.speech.expressiveness.has_value());
+    CHECK(cfg.speech.pace == "normal");
+    CHECK(!cfg.speech.insert_pauses);
+    CHECK(!cfg.speech.emergency_heuristics);
+    CHECK(cfg.voice_pools.male.size() == 4);
+    CHECK(cfg.voice_pools.female.size() == 2);
+}
+
+void test_storage_paths_appdata_and_portable_mode() {
+    TempDir tmp("storage");
+    const fs::path dll_dir = tmp.path / L"steam_game";
+    const fs::path appdata = tmp.path / L"appdata";
+    const fs::path localappdata = tmp.path / L"localappdata";
+    fs::create_directories(dll_dir);
+
+    luaw::StorageEnv env{appdata, localappdata};
+
+    // No mistral_voice.json next to DLL -> AppData / LocalAppData mode
+    auto p1 = luaw::resolve_storage_paths(dll_dir, env);
+    CHECK(!p1.portable_mode);
+    CHECK(p1.config_path == appdata / L"luaw-mistral-voice" / L"mistral_voice.json");
+    CHECK(p1.log_dir == localappdata / L"luaw-mistral-voice");
+    CHECK(p1.default_cache_dir == localappdata / L"luaw-mistral-voice" / L"cache");
+
+    // Placing mistral_voice.json next to DLL activates Portable Mode override
+    write_config(dll_dir, "{}");
+    auto p2 = luaw::resolve_storage_paths(dll_dir, env);
+    CHECK(p2.portable_mode);
+    CHECK(p2.config_path == dll_dir / L"mistral_voice.json");
+    CHECK(p2.log_dir == localappdata / L"luaw-mistral-voice");
+    CHECK(p2.default_cache_dir == localappdata / L"luaw-mistral-voice" / L"cache");
+
+    // Cache dir resolution: empty -> default_cache_dir, relative -> relative to config_dir
+    luaw::MistralConfig cfg;
+    CHECK(cfg.resolve_cache_path(p1) == p1.default_cache_dir);
+    cfg.cache_dir = "custom_cache";
+    CHECK(cfg.resolve_cache_path(p2) == dll_dir / L"custom_cache");
+}
+
+void test_api_key_priority() {
+    luaw::ApiKeySources s;
+    s.read_credential = []() { return std::string("cred-key"); };
+    s.read_process_env = []() { return std::string("proc-key"); };
+    s.read_hkcu_env = []() { return std::string("hkcu-key"); };
+
+    // 1. JSON wins if non-empty
+    CHECK(luaw::resolve_api_key("json-key", s) == "json-key");
+
+    // 2. Credential Manager wins when JSON is empty
+    CHECK(luaw::resolve_api_key("", s) == "cred-key");
+    CHECK(luaw::resolve_api_key("   ", s) == "cred-key");
+
+    // 3. Process env wins when JSON and Credential Manager are empty
+    s.read_credential = []() { return std::string(""); };
+    CHECK(luaw::resolve_api_key("", s) == "proc-key");
+
+    // 4. HKCU\Environment wins when everything else is empty
+    s.read_process_env = []() { return std::string(""); };
+    CHECK(luaw::resolve_api_key("", s) == "hkcu-key");
+
+    // 5. Empty when all sources are empty
+    s.read_hkcu_env = []() { return std::string(""); };
+    CHECK(luaw::resolve_api_key("", s).empty());
+}
+
+void test_hot_reload_and_broken_json_and_add_voice_log() {
+    TempDir tmp("hotreload");
+    const fs::path dll_dir = tmp.path / L"game";
+    fs::create_directories(dll_dir);
+
+    auto opts = make_isolated_options(tmp, std::chrono::milliseconds(1500));
+    const fs::path cfg_path = opts.storage_env.appdata_dir / L"luaw-mistral-voice" / L"mistral_voice.json";
+    const fs::path log_path = opts.storage_env.localappdata_dir / L"luaw-mistral-voice" / L"mistral_voice.log";
+
+    write_text_file(cfg_path, R"({
+  "schema_version": 2,
+  "api_key": "reload-key",
+  "model": "voxtral-mini-tts-3-1",
+  "cache_enabled": false,
+  "voices": {
+    "george": "voice_v1"
+  }
+})");
+
+    auto stub = std::make_shared<StubTtsTransport>(make_test_pcm_24k_16bit_mono(240));
+    luaw::PocketVoice pv(dll_dir, stub, opts);
+    pv.add_voice("george");
+    pv.add_voice("eve");
+    pv.start();
+
+    CHECK(pv.ready());
+    CHECK(!pv.storage_paths().portable_mode);
+    CHECK(pv.runtime_version().find("voxtral-mini-tts-3-1") != std::string::npos);
+
+    // Verify add_voice() calls were logged to %LOCALAPPDATA%\luaw-mistral-voice\mistral_voice.log
+    std::string log_text = read_text_file(log_path);
+    CHECK(log_text.find("add_voice: george") != std::string::npos);
+    CHECK(log_text.find("add_voice: eve") != std::string::npos);
+
+    // Initial synthesis uses voice_v1
+    pv.say(1, "Alpha", "george");
+    CHECK(wait_for_terminal(pv, 1));
+    CHECK(stub->last_request().voice_id == "voice_v1");
+
+    // Update config and bump mtime, but call say() immediately (throttled < 1.5s) -> still old config
+    auto orig_mtime = fs::last_write_time(cfg_path);
+    write_text_file(cfg_path, R"({
+  "schema_version": 2,
+  "api_key": "reload-key",
+  "model": "voxtral-mini-tts-custom",
+  "cache_enabled": false,
+  "voices": {
+    "george": "voice_v2"
+  }
+})");
+    fs::last_write_time(cfg_path, orig_mtime + std::chrono::seconds(2));
+
+    pv.say(2, "Bravo", "george");
+    CHECK(wait_for_terminal(pv, 2));
+    CHECK(stub->last_request().voice_id == "voice_v1");
+
+    // Wait past the 1.5s throttle interval -> hot-reload must pick up voice_v2 & new model
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+    pv.say(3, "Charlie", "george");
+    CHECK(wait_for_terminal(pv, 3));
+    CHECK(stub->last_request().voice_id == "voice_v2");
+    CHECK(stub->last_request().model == "voxtral-mini-tts-custom");
+    CHECK(pv.runtime_version().find("voxtral-mini-tts-custom") != std::string::npos);
+
+    // Write broken JSON and bump mtime -> must preserve previous valid config and log an error
+    auto v2_mtime = fs::last_write_time(cfg_path);
+    write_text_file(cfg_path, "{ broken json !!!");
+    fs::last_write_time(cfg_path, v2_mtime + std::chrono::seconds(2));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+    pv.say(4, "Delta", "george");
+    CHECK(wait_for_terminal(pv, 4));
+    CHECK(stub->last_request().voice_id == "voice_v2");
+    CHECK(stub->last_request().model == "voxtral-mini-tts-custom");
+
+    log_text = read_text_file(log_path);
+    CHECK(log_text.find("ERROR: failed to parse mistral_voice.json") != std::string::npos);
 
     pv.shutdown();
 }
@@ -239,7 +457,11 @@ void test_cache_key_is_deterministic_128bit_hex() {
 int main() {
     test_cache_key_is_deterministic_128bit_hex();
     test_extract_wav_pcm_parses_standard_header();
+    test_config_v2_defaults_and_v1_compat();
+    test_storage_paths_appdata_and_portable_mode();
+    test_api_key_priority();
     test_say_synthesizes_and_caches_pcm();
+    test_hot_reload_and_broken_json_and_add_voice_log();
 
     if (g_failures == 0) {
         std::cout << "All PocketVoice tests passed.\n";
