@@ -73,6 +73,7 @@ std::string read_env_api_key() {
 
 bool MistralConfig::load_or_create(const fs::path &dir) {
     fs::path cfg_path = dir / L"mistral_voice.json";
+    bool ok = true;
     if (!fs::exists(cfg_path)) {
         json j;
         j["api_key"] = "";
@@ -89,25 +90,26 @@ bool MistralConfig::load_or_create(const fs::path &dir) {
         std::ofstream f(cfg_path);
         if (f) {
             f << j.dump(2) << "\n";
+        } else {
+            ok = false;
         }
     } else {
         std::ifstream f(cfg_path);
-        if (f) {
+        if (!f) {
+            ok = false;
+        } else {
             try {
                 json j = json::parse(f);
                 if (j.is_object()) {
-                    if (auto it = j.find("api_key"); it != j.end() && it->is_string()) {
-                        std::string v = it->get<std::string>();
-                        if (!v.empty()) api_key = std::move(v);
-                    }
-                    if (auto it = j.find("model"); it != j.end() && it->is_string()) {
-                        std::string v = it->get<std::string>();
-                        if (!v.empty()) model = std::move(v);
-                    }
-                    if (auto it = j.find("cache_dir"); it != j.end() && it->is_string()) {
-                        std::string v = it->get<std::string>();
-                        if (!v.empty()) cache_dir = std::move(v);
-                    }
+                    auto load_nonempty_str = [&](const char *key, std::string &dst) {
+                        if (auto it = j.find(key); it != j.end() && it->is_string()) {
+                            std::string v = it->get<std::string>();
+                            if (!v.empty()) dst = std::move(v);
+                        }
+                    };
+                    load_nonempty_str("api_key", api_key);
+                    load_nonempty_str("model", model);
+                    load_nonempty_str("cache_dir", cache_dir);
                     if (auto it = j.find("cache_enabled"); it != j.end() && it->is_boolean()) {
                         cache_enabled = it->get<bool>();
                     }
@@ -122,8 +124,11 @@ bool MistralConfig::load_or_create(const fs::path &dir) {
                             }
                         }
                     }
+                } else {
+                    ok = false;
                 }
             } catch (const std::exception &ex) {
+                ok = false;
                 log_line(dir, std::string("WARN: failed to parse mistral_voice.json: ") + ex.what());
             }
         }
@@ -132,7 +137,7 @@ bool MistralConfig::load_or_create(const fs::path &dir) {
     if (api_key.empty()) {
         api_key = read_env_api_key();
     }
-    return true;
+    return ok;
 }
 
 } // namespace luaw

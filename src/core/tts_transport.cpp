@@ -12,6 +12,22 @@ using json = nlohmann::json;
 
 namespace luaw {
 
+namespace {
+
+struct WinHttpHandle {
+    HINTERNET handle = nullptr;
+    explicit WinHttpHandle(HINTERNET h = nullptr) : handle(h) {}
+    ~WinHttpHandle() {
+        if (handle) WinHttpCloseHandle(handle);
+    }
+    WinHttpHandle(const WinHttpHandle &) = delete;
+    WinHttpHandle &operator=(const WinHttpHandle &) = delete;
+    explicit operator bool() const { return handle != nullptr; }
+    operator HINTERNET() const { return handle; }
+};
+
+} // namespace
+
 std::vector<uint8_t> base64_decode(const std::string &in) {
     static const int8_t T[256] = {
         -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
@@ -80,10 +96,10 @@ bool WinHttpTtsTransport::synthesize(const TtsRequest &req,
     };
     std::string payload = payload_json.dump();
 
-    HINTERNET hSession = WinHttpOpen(L"LUAW-MistralVoice/1.0",
-                                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                     WINHTTP_NO_PROXY_NAME,
-                                     WINHTTP_NO_PROXY_BYPASS, 0);
+    WinHttpHandle hSession(WinHttpOpen(L"LUAW-MistralVoice/2.0",
+                                       WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                       WINHTTP_NO_PROXY_NAME,
+                                       WINHTTP_NO_PROXY_BYPASS, 0));
     if (!hSession) {
         err_out = "WinHttpOpen failed";
         return false;
@@ -91,20 +107,17 @@ bool WinHttpTtsTransport::synthesize(const TtsRequest &req,
 
     WinHttpSetTimeouts(hSession, 10000, 10000, 15000, 45000);
 
-    HINTERNET hConnect = WinHttpConnect(hSession, L"api.mistral.ai", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    WinHttpHandle hConnect(WinHttpConnect(hSession, L"api.mistral.ai", INTERNET_DEFAULT_HTTPS_PORT, 0));
     if (!hConnect) {
-        WinHttpCloseHandle(hSession);
         err_out = "WinHttpConnect failed";
         return false;
     }
 
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"POST", L"/v1/audio/speech",
-                                            nullptr, WINHTTP_NO_REFERER,
-                                            WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                            WINHTTP_FLAG_SECURE);
+    WinHttpHandle hRequest(WinHttpOpenRequest(hConnect, L"POST", L"/v1/audio/speech",
+                                              nullptr, WINHTTP_NO_REFERER,
+                                              WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                              WINHTTP_FLAG_SECURE));
     if (!hRequest) {
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         err_out = "WinHttpOpenRequest failed";
         return false;
     }
@@ -122,9 +135,6 @@ bool WinHttpTtsTransport::synthesize(const TtsRequest &req,
                                  static_cast<DWORD>(payload.size()), 0);
     if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
         DWORD ec = GetLastError();
-        WinHttpCloseHandle(hRequest);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
         err_out = "WinHttp request failed (code " + std::to_string(ec) + ")";
         return false;
     }
@@ -144,10 +154,6 @@ bool WinHttpTtsTransport::synthesize(const TtsRequest &req,
         body.resize(old_sz + read_n);
     }
 
-    WinHttpCloseHandle(hRequest);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
-
     if (status_code != 200) {
         err_out = "Mistral HTTP " + std::to_string(status_code) + ": " + body.substr(0, 200);
         return false;
@@ -159,11 +165,12 @@ bool WinHttpTtsTransport::synthesize(const TtsRequest &req,
     } else {
         try {
             json resp = json::parse(body);
-            if (!resp.is_object() || !resp.contains("audio_data") || !resp["audio_data"].is_string()) {
-                err_out = "Missing audio_data in JSON response";
-                return false;
+            std::string b64;
+            if (resp.is_object()) {
+                if (auto it = resp.find("audio_data"); it != resp.end() && it->is_string()) {
+                    b64 = it->get<std::string>();
+                }
             }
-            std::string b64 = resp["audio_data"].get<std::string>();
             if (b64.empty()) {
                 err_out = "Missing audio_data in JSON response";
                 return false;

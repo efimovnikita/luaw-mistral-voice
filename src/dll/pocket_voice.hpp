@@ -63,6 +63,7 @@ public:
     const std::filesystem::path &base_dir() const { return base_dir_; }
 
 private:
+    void cancel_pending_jobs_locked();
     void worker_loop();
 
     mutable std::mutex mu_;

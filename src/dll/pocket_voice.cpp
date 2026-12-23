@@ -125,14 +125,18 @@ void PocketVoice::forget(int64_t id) {
     }
 }
 
-void PocketVoice::stop() {
-    std::lock_guard<std::mutex> lk(mu_);
+void PocketVoice::cancel_pending_jobs_locked() {
     queue_.clear();
     for (auto &[id, job] : jobs_) {
         if (job->status == STATUS_WAITING || job->status == STATUS_MAKING) {
             job->status = STATUS_STOPPED;
         }
     }
+}
+
+void PocketVoice::stop() {
+    std::lock_guard<std::mutex> lk(mu_);
+    cancel_pending_jobs_locked();
     log_line(base_dir_, "[STOP]  cleared pending jobs (workers kept alive)");
 }
 
@@ -141,12 +145,7 @@ void PocketVoice::shutdown() {
         std::lock_guard<std::mutex> lk(mu_);
         if (shutdown_flag_) return;
         shutdown_flag_ = true;
-        queue_.clear();
-        for (auto &[id, job] : jobs_) {
-            if (job->status == STATUS_WAITING || job->status == STATUS_MAKING) {
-                job->status = STATUS_STOPPED;
-            }
-        }
+        cancel_pending_jobs_locked();
     }
     cv_.notify_all();
     for (auto &t : workers_) {
