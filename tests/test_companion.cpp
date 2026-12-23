@@ -382,6 +382,199 @@ void test_explicit_shutdown() {
     CHECK(!server.is_running());
 }
 
+void test_config_api_key_credential_manager_and_model() {
+    TempDir tmp("config");
+    const fs::path game_dir = tmp.path / L"game";
+    fs::create_directories(game_dir);
+
+    std::string fake_cred = "sk-secret-cred-9876";
+    luaw::CompanionOptions opts;
+    opts.game_dir = game_dir;
+    opts.storage_env = make_isolated_env(tmp);
+    opts.disable_auto_detect = true;
+    opts.auto_exit_timeout = std::chrono::seconds(30);
+    opts.api_key_sources.read_credential = [&fake_cred]() { return fake_cred; };
+    opts.api_key_sources.read_process_env = []() { return std::string(); };
+    opts.api_key_sources.read_hkcu_env = []() { return std::string(); };
+    opts.write_credential = [&fake_cred](const std::string &k) { fake_cred = k; return true; };
+    opts.delete_credential = [&fake_cred]() { fake_cred.clear(); return true; };
+
+    luaw::CompanionServer server(opts);
+    CHECK(server.start());
+
+    httplib::Client cli("127.0.0.1", server.port());
+    httplib::Headers hdr = {{"X-CSRF-Token", server.csrf_token()}};
+
+    // GET /api/config must NOT expose plaintext key from Credential Manager.
+    {
+        auto r = cli.Get("/api/config");
+        CHECK(r && r->status == 200);
+        CHECK(r->body.find("sk-secret-cred-9876") == std::string::npos);
+        auto j = json::parse(r->body);
+        CHECK(j["api_key_present"] == true);
+        CHECK(j["api_key_source"] == "credential_manager");
+        CHECK(j["api_key_storage"] == "credential_manager");
+        CHECK(j["api_key_masked"] == "••••9876");
+        CHECK(j["model"] == "voxtral-mini-tts-3-1");
+        CHECK(!j.contains("api_key"));
+    }
+
+    // POST /api/config without CSRF must fail with 403.
+    {
+        auto r = cli.Post("/api/config", json{{"model", "custom-model"}}.dump(), "application/json");
+        CHECK(r && r->status == 403);
+    }
+
+    // Save new key to Credential Manager + custom model.
+    const fs::path cfg_path = luaw::resolve_storage_paths(game_dir, opts.storage_env).config_path;
+    {
+        json body = {
+            {"model", "custom-tts-model"},
+            {"api_key", "sk-new-cred-key-1234"},
+            {"api_key_storage", "credential_manager"},
+        };
+        auto r = cli.Post("/api/config", hdr, body.dump(), "application/json");
+        CHECK(r && r->status == 200);
+        CHECK(r->body.find("sk-new-cred-key-1234") == std::string::npos);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["model"] == "custom-tts-model");
+        CHECK(j["api_key_source"] == "credential_manager");
+        CHECK(j["api_key_storage"] == "credential_manager");
+        CHECK(j["api_key_masked"] == "••••1234");
+        CHECK(fake_cred == "sk-new-cred-key-1234");
+
+        // Verify mistral_voice.json was written atomically with empty api_key and updated model.
+        std::ifstream in(cfg_path);
+        CHECK(in.good());
+        auto disk_json = json::parse(in);
+        CHECK(disk_json["api_key"] == "");
+        CHECK(disk_json["model"] == "custom-tts-model");
+    }
+
+    // Switch storage to Portable JSON (migrates key out of Credential Manager).
+    {
+        json body = {
+            {"model", "voxtral-mini-tts-3-1"},
+            {"api_key_storage", "json"},
+        };
+        auto r = cli.Post("/api/config", hdr, body.dump(), "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["api_key_source"] == "json");
+        CHECK(j["api_key_storage"] == "json");
+        CHECK(fake_cred.empty());
+
+        std::ifstream in(cfg_path);
+        auto disk_json = json::parse(in);
+        CHECK(disk_json["api_key"] == "sk-new-cred-key-1234");
+        CHECK(disk_json["model"] == "voxtral-mini-tts-3-1");
+    }
+
+    // Clear API key removes from both JSON and Credential Manager.
+    {
+        json body = {{"clear_api_key", true}};
+        auto r = cli.Post("/api/config", hdr, body.dump(), "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["api_key_present"] == false);
+        CHECK(j["api_key_source"] == "none");
+        CHECK(fake_cred.empty());
+
+        std::ifstream in(cfg_path);
+        auto disk_json = json::parse(in);
+        CHECK(disk_json["api_key"] == "");
+    }
+
+    server.stop();
+}
+
+void test_connection_endpoint_with_mock_mistral() {
+    TempDir tmp("testconn");
+    const fs::path game_dir = tmp.path / L"game";
+    fs::create_directories(game_dir);
+
+    // Local mock Mistral API server.
+    httplib::Server mock_mistral;
+    mock_mistral.Get("/v1/audio/voices", [](const httplib::Request &req, httplib::Response &res) {
+        const std::string auth = req.get_header_value("Authorization");
+        if (auth == "Bearer sk-valid-mock-key-9999") {
+            res.status = 200;
+            res.set_content(R"({"voices":[]})", "application/json");
+        } else {
+            res.status = 401;
+            res.set_content(R"({"detail":"Unauthorized"})", "application/json");
+        }
+    });
+    const int mock_port = mock_mistral.bind_to_any_port("127.0.0.1");
+    CHECK(mock_port > 0);
+    std::thread mock_thread([&mock_mistral]() { mock_mistral.listen_after_bind(); });
+
+    std::string fake_cred = "sk-valid-mock-key-9999";
+    luaw::CompanionOptions opts;
+    opts.game_dir = game_dir;
+    opts.storage_env = make_isolated_env(tmp);
+    opts.disable_auto_detect = true;
+    opts.auto_exit_timeout = std::chrono::seconds(30);
+    opts.api_key_sources.read_credential = [&fake_cred]() { return fake_cred; };
+    opts.api_key_sources.read_process_env = []() { return std::string(); };
+    opts.api_key_sources.read_hkcu_env = []() { return std::string(); };
+    opts.write_credential = [&fake_cred](const std::string &k) { fake_cred = k; return true; };
+    opts.delete_credential = [&fake_cred]() { fake_cred.clear(); return true; };
+    opts.mistral_endpoint.host = "127.0.0.1";
+    opts.mistral_endpoint.port = static_cast<uint16_t>(mock_port);
+    opts.mistral_endpoint.use_tls = false;
+    opts.mistral_endpoint.voices_path = "/v1/audio/voices";
+
+    luaw::CompanionServer server(opts);
+    CHECK(server.start());
+
+    httplib::Client cli("127.0.0.1", server.port());
+    cli.set_read_timeout(10, 0);
+    httplib::Headers hdr = {{"X-CSRF-Token", server.csrf_token()}};
+
+    // 1. Valid stored key -> HTTP 200 OK.
+    {
+        auto r = cli.Post("/api/test-connection", hdr, "{}", "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["http_status"] == 200);
+        CHECK(j["network_error"] == false);
+    }
+
+    // 2. Override invalid key -> HTTP 401.
+    {
+        auto r = cli.Post("/api/test-connection", hdr, json{{"api_key", "sk-bad-key"}}.dump(), "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == false);
+        CHECK(j["http_status"] == 401);
+        CHECK(j["network_error"] == false);
+    }
+
+    // Stop mock server to simulate network failure / unreachable endpoint.
+    mock_mistral.stop();
+    if (mock_thread.joinable()) mock_thread.join();
+
+    // 3. Network error -> proxy_info + Proxifier hint mentioning "Line Up and Wait.exe".
+    {
+        auto r = cli.Post("/api/test-connection", hdr, "{}", "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == false);
+        CHECK(j["network_error"] == true);
+        CHECK(j.contains("proxy_info") && j["proxy_info"].is_object());
+        CHECK(!j["proxy_info"]["summary"].get<std::string>().empty());
+        const std::string hint = j["proxifier_hint"].get<std::string>();
+        CHECK(hint.find("Line Up and Wait.exe") != std::string::npos);
+    }
+
+    server.stop();
+}
+
 } // namespace
 
 int main() {
@@ -390,6 +583,8 @@ int main() {
     test_manual_game_dir_and_full_dll_lifecycle();
     test_auto_exit_after_last_client_disconnects();
     test_explicit_shutdown();
+    test_config_api_key_credential_manager_and_model();
+    test_connection_endpoint_with_mock_mistral();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

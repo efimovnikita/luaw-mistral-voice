@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/config.hpp"
+#include "core/credentials.hpp"
+#include "core/tts_transport.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -27,6 +29,13 @@ struct CompanionOptions {
     std::filesystem::path payload_dll;
     // Override %APPDATA% / %LOCALAPPDATA% for tests.
     StorageEnv storage_env;
+    // Override API key resolution sources (for isolated tests without touching real Credential Manager).
+    ApiKeySources api_key_sources;
+    // Override Credential Manager write/delete operations (if empty, calls real Win32 CredWriteW/CredDeleteW).
+    std::function<bool(const std::string &)> write_credential;
+    std::function<bool()> delete_credential;
+    // Override Mistral API endpoint (for mock HTTP server tests).
+    MistralEndpoint mistral_endpoint;
     // Optional fixed CSRF token (if empty, a cryptographically random hex token is generated).
     std::string csrf_token;
     // Auto-exit grace period after the last client disconnects.
@@ -71,6 +80,9 @@ private:
     bool check_csrf(const std::string &header_value) const;
     bool require_csrf(const httplib::Request &req, httplib::Response &res) const;
     std::string build_status_json() const;
+    std::string build_config_json() const;
+    bool write_cred_key(const std::string &api_key) const;
+    bool delete_cred_key() const;
 
     CompanionOptions options_;
     std::string csrf_token_;

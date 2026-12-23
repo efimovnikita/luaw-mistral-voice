@@ -64,9 +64,11 @@
       align-items: center;
       flex-wrap: wrap;
     }
-    input[type="text"] {
+    input[type="text"],
+    input[type="password"],
+    select {
       flex: 1;
-      min-width: 260px;
+      min-width: 220px;
       padding: 8px 10px;
       background: #0d1218;
       border: 1px solid var(--border);
@@ -74,6 +76,46 @@
       color: var(--text);
       font-family: Consolas, monospace;
       font-size: 0.85rem;
+    }
+    .field {
+      margin-bottom: 12px;
+    }
+    .field-label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .radio-row {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 0.88rem;
+      margin-top: 6px;
+    }
+    .radio-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .diag-box {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0d1218;
+      font-size: 0.85rem;
+      display: none;
+    }
+    .diag-box.show { display: block; }
+    .diag-box.ok { border-color: #166534; }
+    .diag-box.err { border-color: #991b1b; }
+    .diag-hint {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+      color: #fcd34d;
     }
     button {
       padding: 8px 14px;
@@ -164,6 +206,44 @@
     </section>
 
     <section class="card">
+      <h2>Mistral API Key &amp; Model</h2>
+      <div class="field">
+        <label class="field-label" for="apiKeyInput">Mistral API Key <span id="apiKeyCurrentMeta" style="margin-left: 8px;"></span></label>
+        <div class="row">
+          <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="Enter new API key (leave blank to keep current)">
+          <button id="toggleKeyBtn" type="button">Show</button>
+        </div>
+        <div class="radio-row">
+          <label><input type="radio" name="apiKeyStorage" value="credential_manager" checked> Windows Credential Manager (recommended)</label>
+          <label><input type="radio" name="apiKeyStorage" value="json"> <code>mistral_voice.json</code> (Portable Mode)</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="modelSelect">TTS Model</label>
+        <div class="row">
+          <select id="modelSelect" style="max-width: 260px;">
+            <option value="voxtral-mini-tts-3-1">voxtral-mini-tts-3-1 (default)</option>
+            <option value="__custom__">Custom model ID...</option>
+          </select>
+          <input id="modelInput" type="text" placeholder="voxtral-mini-tts-3-1">
+        </div>
+      </div>
+
+      <div class="row" style="margin-top: 14px;">
+        <button id="saveConfigBtn" class="primary">Save API &amp; Model</button>
+        <button id="testConnBtn">Test Connection</button>
+        <button id="clearKeyBtn" class="danger">Clear Key</button>
+      </div>
+      <div id="configToast" class="toast"></div>
+      <div id="connDiag" class="diag-box">
+        <div id="connDiagMsg"></div>
+        <div id="connDiagProxy" class="subtitle" style="margin-top: 4px;"></div>
+        <div id="connDiagHint" class="diag-hint" style="display: none;"></div>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>Runtime Storage &amp; Status</h2>
       <dl class="meta">
         <dt>Config Mode</dt><dd id="configMode">&mdash;</dd>
@@ -250,6 +330,77 @@
       return { ok: res.ok, data: await res.json() };
     }
 
+    function setConfigToast(msg, kind = '') {
+      const el = $('configToast');
+      el.textContent = msg || '';
+      el.className = 'toast' + (kind ? ' ' + kind : '');
+    }
+
+    function sourceLabel(src) {
+      if (src === 'credential_manager') return 'Windows Credential Manager';
+      if (src === 'json') return 'mistral_voice.json';
+      if (src === 'process_env') return 'MISTRAL_API_KEY (process env)';
+      if (src === 'hkcu_env') return 'MISTRAL_API_KEY (user env)';
+      return 'Not set';
+    }
+
+    function syncModelSelectFromInput() {
+      const val = $('modelInput').value.trim();
+      if (val === 'voxtral-mini-tts-3-1') {
+        $('modelSelect').value = 'voxtral-mini-tts-3-1';
+      } else {
+        $('modelSelect').value = '__custom__';
+      }
+    }
+
+    function renderConfig(cfg) {
+      if (!cfg) return;
+      if (document.activeElement !== $('modelInput')) {
+        $('modelInput').value = cfg.model || 'voxtral-mini-tts-3-1';
+        syncModelSelectFromInput();
+      }
+      const storage = cfg.api_key_storage === 'json' ? 'json' : 'credential_manager';
+      const radio = document.querySelector(`input[name="apiKeyStorage"][value="${storage}"]`);
+      if (radio) radio.checked = true;
+
+      const meta = cfg.api_key_present
+        ? `(${cfg.api_key_masked || 'Configured'} · ${sourceLabel(cfg.api_key_source)})`
+        : '(Not configured)';
+      $('apiKeyCurrentMeta').textContent = meta;
+    }
+
+    function renderConnectionDiag(data) {
+      const box = $('connDiag');
+      const msg = $('connDiagMsg');
+      const proxy = $('connDiagProxy');
+      const hint = $('connDiagHint');
+      if (!data) {
+        box.className = 'diag-box';
+        return;
+      }
+      box.className = 'diag-box show ' + (data.ok ? 'ok' : 'err');
+      msg.textContent = data.message || data.error || (data.ok ? 'Connected.' : 'Connection failed.');
+      proxy.textContent = data.proxy_info && data.proxy_info.summary
+        ? ('WinHTTP Proxy: ' + data.proxy_info.summary)
+        : '';
+      if (data.proxifier_hint) {
+        hint.textContent = data.proxifier_hint;
+        hint.style.display = 'block';
+      } else {
+        hint.textContent = '';
+        hint.style.display = 'none';
+      }
+    }
+
+    async function loadConfig() {
+      try {
+        const cfg = await apiGet('/api/config');
+        renderConfig(cfg);
+      } catch (e) {
+        setConfigToast('Failed to load config.', 'err');
+      }
+    }
+
     async function refresh() {
       try {
         const data = await apiGet('/api/status');
@@ -258,6 +409,68 @@
         setToast('Failed to contact Companion App.', 'err');
       }
     }
+
+    $('toggleKeyBtn').addEventListener('click', () => {
+      const input = $('apiKeyInput');
+      const isHidden = input.type === 'password';
+      input.type = isHidden ? 'text' : 'password';
+      $('toggleKeyBtn').textContent = isHidden ? 'Hide' : 'Show';
+    });
+
+    $('modelSelect').addEventListener('change', () => {
+      if ($('modelSelect').value !== '__custom__') {
+        $('modelInput').value = $('modelSelect').value;
+      } else {
+        $('modelInput').focus();
+      }
+    });
+
+    $('modelInput').addEventListener('input', syncModelSelectFromInput);
+
+    $('saveConfigBtn').addEventListener('click', async () => {
+      const storage = document.querySelector('input[name="apiKeyStorage"]:checked')?.value || 'credential_manager';
+      const model = $('modelInput').value.trim();
+      const apiKey = $('apiKeyInput').value.trim();
+      const payload = { model, api_key_storage: storage };
+      if (apiKey) payload.api_key = apiKey;
+      const { ok, data } = await apiPost('/api/config', payload);
+      if (ok) {
+        $('apiKeyInput').value = '';
+        renderConfig(data);
+        setConfigToast('Configuration saved.', 'ok');
+        refresh();
+      } else {
+        setConfigToast(data.error || 'Failed to save configuration.', 'err');
+      }
+    });
+
+    $('clearKeyBtn').addEventListener('click', async () => {
+      const { ok, data } = await apiPost('/api/config', { clear_api_key: true });
+      if (ok) {
+        $('apiKeyInput').value = '';
+        renderConfig(data);
+        setConfigToast('API key removed.', 'ok');
+        refresh();
+      } else {
+        setConfigToast(data.error || 'Failed to remove API key.', 'err');
+      }
+    });
+
+    $('testConnBtn').addEventListener('click', async () => {
+      $('testConnBtn').disabled = true;
+      setConfigToast('Testing connection to Mistral API...', '');
+      try {
+        const overrideKey = $('apiKeyInput').value.trim();
+        const body = overrideKey ? { api_key: overrideKey } : {};
+        const { data } = await apiPost('/api/test-connection', body);
+        renderConnectionDiag(data);
+        setConfigToast(data.ok ? 'Connection OK.' : 'Connection check failed.', data.ok ? 'ok' : 'err');
+      } catch (e) {
+        setConfigToast('Failed to run connection test.', 'err');
+      } finally {
+        $('testConnBtn').disabled = false;
+      }
+    });
 
     $('saveDirBtn').addEventListener('click', async () => {
       const dir = $('gameDirInput').value.trim();
@@ -301,6 +514,7 @@
     events.onerror = () => {};
 
     refresh();
+    loadConfig();
   </script>
 </body>
 </html>

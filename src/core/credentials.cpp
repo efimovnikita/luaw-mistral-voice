@@ -95,23 +95,45 @@ std::string read_env_api_key() {
     return read_hkcu_env_api_key();
 }
 
-std::string resolve_api_key(const std::string &json_api_key, const ApiKeySources &sources) {
+ResolvedApiKey resolve_api_key_with_source(const std::string &json_api_key,
+                                           const ApiKeySources &sources) {
     std::string key = trim_whitespace(json_api_key);
-    if (!key.empty()) return key;
+    if (!key.empty()) {
+        return {std::move(key), "json"};
+    }
 
     if (sources.read_credential) {
         key = trim_whitespace(sources.read_credential());
-        if (!key.empty()) return key;
+        if (!key.empty()) {
+            return {std::move(key), "credential_manager"};
+        }
     }
     if (sources.read_process_env) {
         key = trim_whitespace(sources.read_process_env());
-        if (!key.empty()) return key;
+        if (!key.empty()) {
+            return {std::move(key), "process_env"};
+        }
     }
     if (sources.read_hkcu_env) {
         key = trim_whitespace(sources.read_hkcu_env());
-        if (!key.empty()) return key;
+        if (!key.empty()) {
+            return {std::move(key), "hkcu_env"};
+        }
     }
-    return "";
+    return {"", "none"};
+}
+
+std::string mask_api_key(const std::string &key) {
+    std::string trimmed = trim_whitespace(key);
+    if (trimmed.empty()) return "";
+    if (trimmed.size() <= 4) {
+        return "••••";
+    }
+    return "••••" + trimmed.substr(trimmed.size() - 4);
+}
+
+std::string resolve_api_key(const std::string &json_api_key, const ApiKeySources &sources) {
+    return resolve_api_key_with_source(json_api_key, sources).key;
 }
 
 } // namespace luaw

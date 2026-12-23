@@ -88,6 +88,45 @@ json inspection_to_json(const DllInspectionResult &ins) {
     };
 }
 
+std::string trim_copy(std::string s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.pop_back();
+    }
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
+        ++start;
+    }
+    if (start > 0) {
+        s.erase(0, start);
+    }
+    return s;
+}
+
+std::string read_raw_json_api_key(const fs::path &config_path) {
+    std::ifstream in(config_path, std::ios::binary);
+    if (!in) return "";
+    try {
+        json j = json::parse(in);
+        if (j.is_object()) {
+            if (auto it = j.find("api_key"); it != j.end() && it->is_string()) {
+                return trim_copy(it->get<std::string>());
+            }
+        }
+    } catch (...) {
+    }
+    return "";
+}
+
+json proxy_info_to_json(const WinHttpProxyInfo &p) {
+    return json{
+        {"auto_detect", p.auto_detect},
+        {"auto_config_url", p.auto_config_url},
+        {"proxy", p.proxy},
+        {"proxy_bypass", p.proxy_bypass},
+        {"summary", p.summary},
+    };
+}
+
 } // namespace
 
 std::string generate_csrf_token() {
@@ -214,6 +253,20 @@ bool CompanionServer::require_csrf(const httplib::Request &req, httplib::Respons
     return false;
 }
 
+bool CompanionServer::write_cred_key(const std::string &api_key) const {
+    if (options_.write_credential) {
+        return options_.write_credential(api_key);
+    }
+    return write_credential_api_key(api_key);
+}
+
+bool CompanionServer::delete_cred_key() const {
+    if (options_.delete_credential) {
+        return options_.delete_credential();
+    }
+    return delete_credential_api_key();
+}
+
 std::string CompanionServer::build_status_json() const {
     std::string source;
     const fs::path gd = current_game_dir(source);
@@ -221,7 +274,9 @@ std::string CompanionServer::build_status_json() const {
 
     const StoragePaths paths = resolve_storage_paths(gd, options_.storage_env);
     MistralConfig cfg;
-    cfg.load_from_file(paths.config_path, paths.log_dir);
+    cfg.load_from_file(paths.config_path, paths.log_dir, options_.api_key_sources);
+    const std::string raw_json_key = read_raw_json_api_key(paths.config_path);
+    const ResolvedApiKey resolved = resolve_api_key_with_source(raw_json_key, options_.api_key_sources);
     const fs::path cache_dir = cfg.resolve_cache_path(paths);
     const CacheStats cstats = compute_cache_stats(cache_dir);
 
@@ -230,11 +285,63 @@ std::string CompanionServer::build_status_json() const {
     out["game_dir_source"] = source;
     out["portable_mode"] = paths.portable_mode;
     out["config_path"] = paths.config_path.u8string();
-    out["api_key_present"] = !cfg.api_key.empty();
+    out["api_key_present"] = !resolved.key.empty();
+    out["api_key_source"] = resolved.source;
+    out["model"] = cfg.model;
     out["cache_dir"] = cache_dir.u8string();
     out["cache_files"] = cstats.files;
     out["cache_bytes"] = cstats.bytes;
     out["cache_max_mb"] = cfg.cache_max_mb;
+    return out.dump();
+}
+
+std::string CompanionServer::build_config_json() const {
+    std::string source;
+    const fs::path gd = current_game_dir(source);
+    const StoragePaths paths = resolve_storage_paths(gd, options_.storage_env);
+
+    MistralConfig cfg;
+    std::error_code ec;
+    if (fs::exists(paths.config_path, ec)) {
+        cfg.load_from_file(paths.config_path, paths.log_dir, options_.api_key_sources);
+    }
+    const std::string raw_json_key = read_raw_json_api_key(paths.config_path);
+    const ResolvedApiKey resolved = resolve_api_key_with_source(raw_json_key, options_.api_key_sources);
+    const std::string storage = raw_json_key.empty() ? "credential_manager" : "json";
+
+    json sp;
+    if (cfg.speech.expressiveness.has_value()) {
+        sp["expressiveness"] = *cfg.speech.expressiveness;
+    } else {
+        sp["expressiveness"] = nullptr;
+    }
+    sp["pace"] = cfg.speech.pace;
+    sp["insert_pauses"] = cfg.speech.insert_pauses;
+    sp["emergency_heuristics"] = cfg.speech.emergency_heuristics;
+
+    json v = json::object();
+    for (const auto &[slot, voice_id] : cfg.voices) {
+        v[slot] = voice_id;
+    }
+
+    json out = {
+        {"schema_version", cfg.schema_version},
+        {"model", cfg.model},
+        {"voice_mode", cfg.voice_mode},
+        {"cache_enabled", cfg.cache_enabled},
+        {"cache_max_mb", cfg.cache_max_mb},
+        {"cache_dir", cfg.cache_dir},
+        {"clean_pocket_text", cfg.clean_pocket_text},
+        {"speech", std::move(sp)},
+        {"voices", std::move(v)},
+        {"voice_pools", json{{"male", cfg.voice_pools.male}, {"female", cfg.voice_pools.female}}},
+        {"config_path", paths.config_path.u8string()},
+        {"portable_mode", paths.portable_mode},
+        {"api_key_present", !resolved.key.empty()},
+        {"api_key_source", resolved.source},
+        {"api_key_storage", storage},
+        {"api_key_masked", mask_api_key(resolved.key)},
+    };
     return out.dump();
 }
 
@@ -252,6 +359,179 @@ void CompanionServer::setup_routes() {
         record_activity();
         res.set_header("Cache-Control", "no-store");
         res.set_content(build_status_json(), "application/json; charset=utf-8");
+    });
+
+    server_->Get("/api/config", [this](const httplib::Request &, httplib::Response &res) {
+        record_activity();
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(build_config_json(), "application/json; charset=utf-8");
+    });
+
+    server_->Post("/api/config", [this](const httplib::Request &req, httplib::Response &res) {
+        record_activity();
+        if (!require_csrf(req, res)) return;
+        try {
+            json body = req.body.empty() ? json::object() : json::parse(req.body);
+            if (!body.is_object()) {
+                res.status = 400;
+                res.set_content(json{{"ok", false}, {"error", "Request body must be a JSON object."}}.dump(),
+                                "application/json; charset=utf-8");
+                return;
+            }
+
+            std::string source;
+            const fs::path gd = current_game_dir(source);
+            const StoragePaths paths = resolve_storage_paths(gd, options_.storage_env);
+
+            MistralConfig cfg;
+            std::error_code ec;
+            if (fs::exists(paths.config_path, ec)) {
+                cfg.load_from_file(paths.config_path, paths.log_dir, options_.api_key_sources);
+            }
+            const std::string existing_json_key = read_raw_json_api_key(paths.config_path);
+            // Keep cfg.api_key strictly as the JSON key so we never accidentally dump Credential Manager into JSON.
+            cfg.api_key = existing_json_key;
+
+            if (auto it = body.find("model"); it != body.end()) {
+                if (!it->is_string()) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "'model' must be a string."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                const std::string model = trim_copy(it->get<std::string>());
+                if (model.empty()) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "'model' cannot be empty."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                cfg.model = model;
+            }
+
+            const bool clear_api_key = body.value("clear_api_key", false);
+            bool has_new_key = false;
+            std::string new_key;
+            if (auto it = body.find("api_key"); it != body.end() && it->is_string()) {
+                new_key = trim_copy(it->get<std::string>());
+                has_new_key = !new_key.empty();
+            }
+
+            std::string target_storage = existing_json_key.empty() ? "credential_manager" : "json";
+            if (auto it = body.find("api_key_storage"); it != body.end()) {
+                if (!it->is_string()) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "'api_key_storage' must be a string."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                const std::string s = it->get<std::string>();
+                if (s != "credential_manager" && s != "json") {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "Invalid 'api_key_storage' (expected 'credential_manager' or 'json')."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                target_storage = s;
+            }
+
+            bool delete_cred_after_save = false;
+            if (clear_api_key) {
+                cfg.api_key.clear();
+                if (!delete_cred_key()) {
+                    res.status = 500;
+                    res.set_content(json{{"ok", false}, {"error", "Failed to delete API key from Windows Credential Manager."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+            } else if (target_storage == "credential_manager") {
+                std::string key_to_store = has_new_key ? new_key : existing_json_key;
+                if (!key_to_store.empty()) {
+                    if (!write_cred_key(key_to_store)) {
+                        res.status = 500;
+                        res.set_content(json{{"ok", false}, {"error", "Failed to save API key to Windows Credential Manager."}}.dump(),
+                                        "application/json; charset=utf-8");
+                        return;
+                    }
+                }
+                cfg.api_key.clear();
+            } else { // target_storage == "json"
+                if (has_new_key) {
+                    cfg.api_key = new_key;
+                } else if (existing_json_key.empty() && options_.api_key_sources.read_credential) {
+                    const std::string existing_cred = trim_copy(options_.api_key_sources.read_credential());
+                    if (!existing_cred.empty()) {
+                        cfg.api_key = existing_cred;
+                    }
+                }
+                // Remove any Credential Manager copy after JSON save succeeds when switching storage to JSON.
+                if (body.contains("api_key_storage") && !cfg.api_key.empty()) {
+                    delete_cred_after_save = true;
+                }
+            }
+
+            if (!cfg.save_to_file(paths.config_path)) {
+                res.status = 500;
+                res.set_content(json{{"ok", false}, {"error", "Failed to save mistral_voice.json atomically."}}.dump(),
+                                "application/json; charset=utf-8");
+                return;
+            }
+            if (delete_cred_after_save) {
+                delete_cred_key();
+            }
+
+            json out = json::parse(build_config_json());
+            out["ok"] = true;
+            res.set_content(out.dump(), "application/json; charset=utf-8");
+        } catch (const std::exception &e) {
+            res.status = 400;
+            res.set_content(json{{"ok", false}, {"error", e.what()}}.dump(),
+                            "application/json; charset=utf-8");
+        }
+    });
+
+    server_->Post("/api/test-connection", [this](const httplib::Request &req, httplib::Response &res) {
+        record_activity();
+        if (!require_csrf(req, res)) return;
+        std::string override_key;
+        if (!req.body.empty()) {
+            try {
+                json body = json::parse(req.body);
+                if (body.is_object()) {
+                    if (auto it = body.find("api_key"); it != body.end() && it->is_string()) {
+                        override_key = trim_copy(it->get<std::string>());
+                    }
+                }
+            } catch (const std::exception &e) {
+                res.status = 400;
+                res.set_content(json{{"ok", false}, {"error", e.what()}}.dump(),
+                                "application/json; charset=utf-8");
+                return;
+            }
+        }
+
+        std::string effective_key = override_key;
+        if (effective_key.empty()) {
+            std::string source;
+            const fs::path gd = current_game_dir(source);
+            const StoragePaths paths = resolve_storage_paths(gd, options_.storage_env);
+            const std::string raw_json_key = read_raw_json_api_key(paths.config_path);
+            effective_key = resolve_api_key_with_source(raw_json_key, options_.api_key_sources).key;
+        }
+
+        const ConnectionTestResult result = test_mistral_connection(effective_key, options_.mistral_endpoint);
+        json out = {
+            {"ok", result.ok},
+            {"http_status", result.http_status},
+            {"error_code", result.error_code},
+            {"network_error", result.network_error},
+            {"message", result.message},
+            {"endpoint", result.endpoint},
+            {"proxy_info", proxy_info_to_json(result.proxy_info)},
+            {"proxifier_hint", result.proxifier_hint},
+        };
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(out.dump(), "application/json; charset=utf-8");
     });
 
     server_->Post("/api/game-dir", [this](const httplib::Request &req, httplib::Response &res) {

@@ -22,6 +22,19 @@ struct ApiKeySources {
 };
 
 // Priority: json_api_key (if non-empty) -> Windows Credential Manager -> process env -> HKCU\Environment.
+struct ResolvedApiKey {
+    std::string key;
+    // One of: "json", "credential_manager", "process_env", "hkcu_env", "none"
+    std::string source = "none";
+};
+
+ResolvedApiKey resolve_api_key_with_source(const std::string &json_api_key,
+                                           const ApiKeySources &sources = {});
+
+// Mask an API key for display without exposing the secret (e.g. "••••abcd").
+std::string mask_api_key(const std::string &key);
+
+// Priority: json_api_key (if non-empty) -> Windows Credential Manager -> process env -> HKCU\Environment.
 std::string resolve_api_key(const std::string &json_api_key, const ApiKeySources &sources = {});
 
 } // namespace luaw
