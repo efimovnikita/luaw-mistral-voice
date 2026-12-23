@@ -1,0 +1,12 @@
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/01-cmake-core-and-test-seam.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/02-config-v2-storage-credentials-hotreload.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/03-voice-pools-and-callsign-binding.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/04-speech-expressiveness-and-lru-cache.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+# [MANUAL USER GATE] Выполнить вручную: .tickets/luaw-mistral-voice-v2/05-user-gate-real-game-dll-check.md
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/06-companion-core-steam-install.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/07-companion-api-key-and-connection.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/08-companion-voices-preview-and-pools.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/09-companion-cache-test-and-logs.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/10-ci-release-pipeline-and-build-ps1.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+# [MANUAL USER GATE] Выполнить вручную: .tickets/luaw-mistral-voice-v2/11-user-gate-companion-app-check.md
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/12-github-public-repo-and-first-release.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
