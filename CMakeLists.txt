@@ -168,6 +168,7 @@ if(BUILD_TESTING)
         FIXTURE_ORIGINAL_V2="$<TARGET_FILE:fixture_original_v2>"
         FIXTURE_MOD_V200="$<TARGET_FILE:fixture_mod_v200>"
         FIXTURE_MOD_V210="$<TARGET_FILE:fixture_mod_v210>"
+        COMPANION_INDEX_HTML_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/companion/web_assets/index.html"
     )
     add_dependencies(test_companion
         fixture_original_v1

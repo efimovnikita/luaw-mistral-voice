@@ -1006,6 +1006,89 @@ void test_cache_clear_config_and_logs() {
     server.stop();
 }
 
+void test_ui_layout_and_model_override_preserved() {
+    TempDir tmp("ui_layout");
+    const fs::path game_dir = tmp.path / L"game";
+    fs::create_directories(game_dir);
+
+    std::ifstream html_in(COMPANION_INDEX_HTML_PATH, std::ios::binary);
+    CHECK(html_in.good());
+    const std::string raw_html((std::istreambuf_iterator<char>(html_in)),
+                               std::istreambuf_iterator<char>());
+    CHECK(!raw_html.empty());
+
+    std::string fake_cred;
+    luaw::CompanionOptions opts;
+    opts.game_dir = game_dir;
+    opts.storage_env = make_isolated_env(tmp);
+    opts.disable_auto_detect = true;
+    opts.index_html = raw_html;
+    opts.auto_exit_timeout = std::chrono::seconds(30);
+    opts.api_key_sources.read_credential = [&fake_cred]() { return fake_cred; };
+    opts.api_key_sources.read_process_env = []() { return std::string(); };
+    opts.api_key_sources.read_hkcu_env = []() { return std::string(); };
+    opts.write_credential = [&fake_cred](const std::string &k) { fake_cred = k; return true; };
+    opts.delete_credential = [&fake_cred]() { fake_cred.clear(); return true; };
+
+    luaw::CompanionServer server(opts);
+    CHECK(server.start());
+
+    httplib::Client cli("127.0.0.1", server.port());
+    httplib::Headers hdr = {{"X-CSRF-Token", server.csrf_token()}};
+
+    auto root = cli.Get("/");
+    CHECK(root && root->status == 200);
+    const std::string &html = root->body;
+
+    // 1. Runtime Storage & Status is immediately after header, before Game Installation.
+    const auto header_end = html.find("</header>");
+    const auto runtime_pos = html.find("Runtime Storage &amp; Status");
+    const auto game_install_pos = html.find("Game Installation");
+    CHECK(header_end != std::string::npos);
+    CHECK(runtime_pos != std::string::npos);
+    CHECK(game_install_pos != std::string::npos);
+    CHECK(header_end < runtime_pos && runtime_pos < game_install_pos);
+
+    // 2. Mistral API Key card has no model selector/input, keeps expected buttons.
+    CHECK(html.find("<h2>Mistral API Key</h2>") != std::string::npos);
+    CHECK(html.find("Mistral API Key &amp; Model") == std::string::npos);
+    CHECK(html.find("modelSelect") == std::string::npos);
+    CHECK(html.find("modelInput") == std::string::npos);
+    CHECK(html.find("Save API Key") != std::string::npos);
+    CHECK(html.find("Save API &amp; Model") == std::string::npos);
+    CHECK(html.find("Test Connection") != std::string::npos);
+    CHECK(html.find("Clear Key") != std::string::npos);
+
+    // 3. Cache Management has no Control Synthesis Test block.
+    CHECK(html.find("<h2>Cache Management</h2>") != std::string::npos);
+    CHECK(html.find("Control Synthesis Test") == std::string::npos);
+    CHECK(html.find("testAudio") == std::string::npos);
+    CHECK(html.find("runTestSynthBtn") == std::string::npos);
+
+    // 4. Logs summary wraps title in a single flex child with em-dash.
+    CHECK(html.find("<summary><span>Logs &mdash; <code>mistral_voice.log</code></span></summary>") != std::string::npos);
+
+    // 5. Footer is completely removed.
+    CHECK(html.find("<footer>") == std::string::npos);
+    CHECK(html.find("Localhost only (127.0.0.1)") == std::string::npos);
+
+    // 6. Saving API key without 'model' preserves manual model override in mistral_voice.json.
+    const fs::path cfg_path = luaw::resolve_storage_paths(game_dir, opts.storage_env).config_path;
+    write_text_file(cfg_path, R"({"schema_version":2,"model":"dev-override-model","api_key":""})");
+    {
+        auto r = cli.Post("/api/config", hdr,
+                          json{{"api_key", "sk-preserve-test-1234"}, {"api_key_storage", "credential_manager"}}.dump(),
+                          "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["model"] == "dev-override-model");
+        CHECK(fake_cred == "sk-preserve-test-1234");
+    }
+
+    server.stop();
+}
+
 } // namespace
 
 int main() {
@@ -1018,6 +1101,7 @@ int main() {
     test_connection_endpoint_with_mock_mistral();
     test_voices_preview_and_config_pools_expressiveness();
     test_cache_clear_config_and_logs();
+    test_ui_layout_and_model_override_preserved();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

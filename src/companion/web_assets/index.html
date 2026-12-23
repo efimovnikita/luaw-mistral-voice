@@ -307,12 +307,14 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 12px;
     }
     details.log-panel summary::-webkit-details-marker { display: none; }
     details.log-panel summary::after {
       content: '▸';
       color: var(--muted);
       font-size: 0.9rem;
+      flex-shrink: 0;
     }
     details.log-panel[open] summary::after { content: '▾'; }
     .log-pre {
@@ -330,12 +332,6 @@
       word-break: break-word;
       color: #cbd5e1;
     }
-    footer {
-      font-size: 0.8rem;
-      color: var(--muted);
-      text-align: center;
-      margin-top: 18px;
-    }
   </style>
 </head>
 <body>
@@ -347,6 +343,15 @@
       </div>
       <button id="exitBtn" class="danger">Exit</button>
     </header>
+
+    <section class="card">
+      <h2>Runtime Storage &amp; Status</h2>
+      <dl class="meta">
+        <dt>Config Mode</dt><dd id="configMode">&mdash;</dd>
+        <dt>Config Path</dt><dd id="configPath">&mdash;</dd>
+        <dt>API Key</dt><dd id="apiKeyStatus">&mdash;</dd>
+      </dl>
+    </section>
 
     <section class="card">
       <h2>Game Installation</h2>
@@ -369,7 +374,7 @@
     </section>
 
     <section class="card">
-      <h2>Mistral API Key &amp; Model</h2>
+      <h2>Mistral API Key</h2>
       <div class="field">
         <label class="field-label" for="apiKeyInput">Mistral API Key <span id="apiKeyCurrentMeta" style="margin-left: 8px;"></span></label>
         <div class="row">
@@ -382,19 +387,8 @@
         </div>
       </div>
 
-      <div class="field">
-        <label class="field-label" for="modelSelect">TTS Model</label>
-        <div class="row">
-          <select id="modelSelect" style="max-width: 260px;">
-            <option value="voxtral-mini-tts-3-1">voxtral-mini-tts-3-1 (default)</option>
-            <option value="__custom__">Custom model ID...</option>
-          </select>
-          <input id="modelInput" type="text" placeholder="voxtral-mini-tts-3-1">
-        </div>
-      </div>
-
       <div class="row" style="margin-top: 14px;">
-        <button id="saveConfigBtn" class="primary">Save API &amp; Model</button>
+        <button id="saveConfigBtn" class="primary">Save API Key</button>
         <button id="testConnBtn">Test Connection</button>
         <button id="clearKeyBtn" class="danger">Clear Key</button>
       </div>
@@ -531,7 +525,7 @@
     </section>
 
     <section class="card">
-      <h2>Cache Management &amp; Quick Synthesis Test</h2>
+      <h2>Cache Management</h2>
       <dl class="meta">
         <dt>Cache Path</dt><dd id="cacheDirPath">&mdash;</dd>
         <dt>Files / Size</dt><dd id="cacheInfo">&mdash;</dd>
@@ -550,33 +544,11 @@
         <button id="clearCacheBtn" class="danger">Clear Cache</button>
       </div>
       <div id="cacheToast" class="toast"></div>
-
-      <h2 style="margin-top: 18px;">Control Synthesis Test</h2>
-      <div class="field">
-        <label class="field-label" for="testPhraseInput">Test phrase (uses active model, voice, pace &amp; expressiveness)</label>
-        <div class="row">
-          <input id="testPhraseInput" type="text" value="United 412, radio check, reading you five by five.">
-          <button id="runTestSynthBtn" class="primary">Test</button>
-        </div>
-      </div>
-      <div class="preview-bar">
-        <audio id="testAudio" controls></audio>
-        <span id="testSynthToast" class="toast" style="margin-top: 0;"></span>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>Runtime Storage &amp; Status</h2>
-      <dl class="meta">
-        <dt>Config Mode</dt><dd id="configMode">&mdash;</dd>
-        <dt>Config Path</dt><dd id="configPath">&mdash;</dd>
-        <dt>API Key</dt><dd id="apiKeyStatus">&mdash;</dd>
-      </dl>
     </section>
 
     <section class="card">
       <details id="logsPanel" class="log-panel">
-        <summary>Logs (<code>mistral_voice.log</code>)</summary>
+        <summary><span>Logs &mdash; <code>mistral_voice.log</code></span></summary>
         <div class="row" style="margin-top: 12px;">
           <button id="refreshLogsBtn" type="button">Refresh Logs</button>
           <button id="copyLogsBtn" type="button">Copy Log</button>
@@ -586,10 +558,6 @@
         <pre id="logsOutput" class="log-pre">Open this panel to load recent log lines (secrets are redacted automatically).</pre>
       </details>
     </section>
-
-    <footer>
-      Localhost only (127.0.0.1). No background tray icon or game wrapper is installed.
-    </footer>
   </div>
 
   <script>
@@ -682,22 +650,12 @@
       return 'Not set';
     }
 
-    function syncModelSelectFromInput() {
-      const val = $('modelInput').value.trim();
-      if (val === 'voxtral-mini-tts-3-1') {
-        $('modelSelect').value = 'voxtral-mini-tts-3-1';
-      } else {
-        $('modelSelect').value = '__custom__';
-      }
-    }
-
     const GAME_SLOTS = ['george', 'michael', 'bill_boerst', 'eve', 'mary', 'jane'];
     const MAX_CACHE_MB = 1048576;
     let loadedVoices = [];
     let malePool = [];
     let femalePool = [];
     let lastPreviewUrl = null;
-    let lastTestAudioUrl = null;
 
     function renderCacheControls(data) {
       if ('cache_enabled' in data) {
@@ -815,15 +773,9 @@
           return;
         }
         const blob = await res.blob();
-        if (audioId === 'previewAudio') {
-          if (lastPreviewUrl) URL.revokeObjectURL(lastPreviewUrl);
-          lastPreviewUrl = URL.createObjectURL(blob);
-          $(audioId).src = lastPreviewUrl;
-        } else {
-          if (lastTestAudioUrl) URL.revokeObjectURL(lastTestAudioUrl);
-          lastTestAudioUrl = URL.createObjectURL(blob);
-          $(audioId).src = lastTestAudioUrl;
-        }
+        if (lastPreviewUrl) URL.revokeObjectURL(lastPreviewUrl);
+        lastPreviewUrl = URL.createObjectURL(blob);
+        $(audioId).src = lastPreviewUrl;
         await $(audioId).play().catch(() => {});
         setToastById(toastId, typeof okMsg === 'function' ? okMsg(blob) : okMsg, 'ok');
       } catch (e) {
@@ -949,10 +901,6 @@
 
     function renderConfig(cfg) {
       if (!cfg) return;
-      if (document.activeElement !== $('modelInput')) {
-        $('modelInput').value = cfg.model || 'voxtral-mini-tts-3-1';
-        syncModelSelectFromInput();
-      }
       const storage = cfg.api_key_storage === 'json' ? 'json' : 'credential_manager';
       const radio = document.querySelector(`input[name="apiKeyStorage"][value="${storage}"]`);
       if (radio) radio.checked = true;
@@ -1047,30 +995,19 @@
       $('toggleKeyBtn').textContent = isHidden ? 'Hide' : 'Show';
     });
 
-    $('modelSelect').addEventListener('change', () => {
-      if ($('modelSelect').value !== '__custom__') {
-        $('modelInput').value = $('modelSelect').value;
-      } else {
-        $('modelInput').focus();
-      }
-    });
-
-    $('modelInput').addEventListener('input', syncModelSelectFromInput);
-
     $('saveConfigBtn').addEventListener('click', async () => {
       const storage = document.querySelector('input[name="apiKeyStorage"]:checked')?.value || 'credential_manager';
-      const model = $('modelInput').value.trim();
       const apiKey = $('apiKeyInput').value.trim();
-      const payload = { model, api_key_storage: storage };
+      const payload = { api_key_storage: storage };
       if (apiKey) payload.api_key = apiKey;
       const { ok, data } = await apiPost('/api/config', payload);
       if (ok) {
         $('apiKeyInput').value = '';
         renderConfig(data);
-        setConfigToast('Configuration saved.', 'ok');
+        setConfigToast('API key settings saved.', 'ok');
         refresh();
       } else {
-        setConfigToast(data.error || 'Failed to save configuration.', 'err');
+        setConfigToast(data.error || 'Failed to save API key settings.', 'err');
       }
     });
 
@@ -1234,16 +1171,6 @@
     let lastLogsText = '';
     let logsLoadedOnce = false;
 
-    function pickActiveTestVoice() {
-      for (const slot of GAME_SLOTS) {
-        const inp = $('slot_' + slot);
-        if (inp && inp.value.trim()) return inp.value.trim();
-      }
-      if (malePool.length) return malePool[0];
-      if (femalePool.length) return femalePool[0];
-      return 'gb_oliver_neutral';
-    }
-
     $('saveCacheBtn').addEventListener('click', async () => {
       const rawMax = Number($('cacheMaxMbInput').value);
       if (!Number.isInteger(rawMax) || rawMax < 0 || rawMax > MAX_CACHE_MB) {
@@ -1281,36 +1208,6 @@
       } finally {
         btn.disabled = false;
       }
-    });
-
-    $('runTestSynthBtn').addEventListener('click', async () => {
-      const voiceId = pickActiveTestVoice();
-      const text = $('testPhraseInput').value.trim();
-      const exprRes = readClampedExpressiveness();
-      if (!exprRes.ok) {
-        setToastById('testSynthToast', exprRes.error, 'err');
-        return;
-      }
-      const model = $('modelInput').value.trim() || 'voxtral-mini-tts-3-1';
-      await synthesizeAndPlay({
-        model,
-        voice_id: voiceId,
-        text,
-        clean_pocket_text: $('cleanPocketTextChk').checked,
-        speech: {
-          expressiveness: exprRes.value,
-          pace: $('paceSelect').value,
-          insert_pauses: $('insertPausesChk').checked,
-          emergency_heuristics: $('emergencyHeuristicsChk').checked,
-        },
-      }, {
-        audioId: 'testAudio',
-        toastId: 'testSynthToast',
-        btn: $('runTestSynthBtn'),
-        pendingMsg: `Synthesizing with ${model} / ${voiceId}...`,
-        okMsg: (blob) => `OK — ${model} / ${voiceId} (${(blob.size / 1024).toFixed(1)} KB)`,
-        failPrefix: 'Test failed',
-      });
     });
 
     async function loadLogs() {
