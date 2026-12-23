@@ -59,6 +59,47 @@ std::string build_proxifier_hint() {
            "through your proxy for api.mistral.ai (TCP 443).";
 }
 
+bool decode_speech_response_wav(const std::string &body,
+                                std::vector<uint8_t> &wav_out,
+                                std::string &err_out) {
+    if (body.size() >= 4 && std::memcmp(body.data(), "RIFF", 4) == 0) {
+        wav_out.assign(body.begin(), body.end());
+        return true;
+    }
+    try {
+        json resp = json::parse(body);
+        std::string b64;
+        if (resp.is_object()) {
+            if (auto it = resp.find("audio_data"); it != resp.end() && it->is_string()) {
+                b64 = it->get<std::string>();
+            }
+        }
+        if (b64.empty()) {
+            err_out = "Missing audio_data in JSON response";
+            return false;
+        }
+        wav_out = base64_decode(b64);
+        if (wav_out.size() < 44 || std::memcmp(wav_out.data(), "RIFF", 4) != 0) {
+            err_out = "Decoded audio_data is not a valid WAV payload";
+            return false;
+        }
+        return true;
+    } catch (const std::exception &ex) {
+        err_out = std::string("Invalid JSON response: ") + ex.what();
+        return false;
+    }
+}
+
+std::wstring build_bearer_headers(const std::wstring &prefix, const std::string &api_key) {
+    std::wstring headers = prefix + L"Authorization: Bearer ";
+    headers.reserve(headers.size() + api_key.size() + 4);
+    for (char c : api_key) {
+        headers.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+    }
+    headers += L"\r\n";
+    return headers;
+}
+
 } // namespace
 
 WinHttpProxyInfo diagnose_winhttp_proxy() {
@@ -214,6 +255,195 @@ ConnectionTestResult test_mistral_connection(const std::string &api_key,
     return res;
 }
 
+MistralVoicesResult fetch_mistral_voices(const std::string &api_key,
+                                         const MistralEndpoint &endpoint) {
+    MistralVoicesResult res;
+    if (api_key.empty()) {
+        res.message = "No Mistral API key configured.";
+        return res;
+    }
+
+    WinHttpHandle hSession(WinHttpOpen(L"LUAW-MistralVoice/2.0",
+                                       WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                       WINHTTP_NO_PROXY_NAME,
+                                       WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!hSession) {
+        res.error_code = GetLastError();
+        res.network_error = true;
+        res.message = "WinHttpOpen failed (code " + std::to_string(res.error_code) + ")";
+        res.proxifier_hint = build_proxifier_hint();
+        return res;
+    }
+
+    WinHttpSetTimeouts(hSession, 5000, 5000, 10000, 15000);
+
+    const std::wstring host_w = utf8_to_wide(endpoint.host);
+    const std::wstring path_w = utf8_to_wide(endpoint.voices_path);
+
+    WinHttpHandle hConnect(WinHttpConnect(hSession, host_w.c_str(), endpoint.port, 0));
+    if (!hConnect) {
+        res.error_code = GetLastError();
+        res.network_error = true;
+        res.message = "WinHttpConnect failed (code " + std::to_string(res.error_code) + ")";
+        res.proxifier_hint = build_proxifier_hint();
+        return res;
+    }
+
+    DWORD flags = endpoint.use_tls ? WINHTTP_FLAG_SECURE : 0;
+    WinHttpHandle hRequest(WinHttpOpenRequest(hConnect, L"GET", path_w.c_str(),
+                                              nullptr, WINHTTP_NO_REFERER,
+                                              WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                              flags));
+    if (!hRequest) {
+        res.error_code = GetLastError();
+        res.network_error = true;
+        res.message = "WinHttpOpenRequest failed (code " + std::to_string(res.error_code) + ")";
+        res.proxifier_hint = build_proxifier_hint();
+        return res;
+    }
+
+    std::wstring headers = build_bearer_headers(L"Accept: application/json\r\n", api_key);
+    BOOL ok = WinHttpSendRequest(hRequest,
+                                 headers.c_str(), static_cast<DWORD>(headers.size()),
+                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
+        res.error_code = GetLastError();
+        res.network_error = true;
+        res.message = "Network error contacting " + endpoint.host +
+                      " (WinHTTP code " + std::to_string(res.error_code) + ")";
+        res.proxifier_hint = build_proxifier_hint();
+        return res;
+    }
+
+    DWORD status_code = 0;
+    DWORD sc_size = sizeof(status_code);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &sc_size, WINHTTP_NO_HEADER_INDEX);
+    res.http_status = static_cast<int>(status_code);
+
+    std::string body;
+    DWORD avail = 0;
+    constexpr size_t kMaxVoicesBytes = 4 * 1024 * 1024;
+    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+        size_t old_sz = body.size();
+        body.resize(old_sz + avail);
+        DWORD read_n = 0;
+        if (!WinHttpReadData(hRequest, body.data() + old_sz, avail, &read_n)) break;
+        body.resize(old_sz + read_n);
+        if (body.size() >= kMaxVoicesBytes) break;
+    }
+
+    if (status_code >= 200 && status_code < 300) {
+        res.ok = true;
+        res.body = std::move(body);
+        return res;
+    }
+
+    if (status_code == 401 || status_code == 403) {
+        res.message = "Mistral API rejected the API key (HTTP " + std::to_string(status_code) + ").";
+    } else {
+        res.message = "Mistral API returned HTTP " + std::to_string(status_code) +
+                      (body.empty() ? "" : (": " + body.substr(0, 200)));
+    }
+    return res;
+}
+
+MistralPreviewResult synthesize_mistral_wav(const TtsRequest &req,
+                                            const MistralEndpoint &endpoint) {
+    MistralPreviewResult res;
+    if (req.api_key.empty()) {
+        res.message = "No Mistral API key configured.";
+        return res;
+    }
+
+    const std::string payload = build_speech_request_json(req);
+
+    WinHttpHandle hSession(WinHttpOpen(L"LUAW-MistralVoice/2.0",
+                                       WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                       WINHTTP_NO_PROXY_NAME,
+                                       WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!hSession) {
+        res.error_code = GetLastError();
+        res.network_error = true;
+        res.message = "WinHttpOpen failed (code " + std::to_string(res.error_code) + ")";
+        res.proxifier_hint = build_proxifier_hint();
+        return res;
+    }
+
+    WinHttpSetTimeouts(hSession, 5000, 10000, 15000, 45000);
+
+    const std::wstring host_w = utf8_to_wide(endpoint.host);
+    const std::wstring path_w = utf8_to_wide(endpoint.speech_path);
+
+    WinHttpHandle hConnect(WinHttpConnect(hSession, host_w.c_str(), endpoint.port, 0));
+    if (!hConnect) {
+        res.error_code = GetLastError();
+        res.network_error = true;
+        res.message = "WinHttpConnect failed (code " + std::to_string(res.error_code) + ")";
+        res.proxifier_hint = build_proxifier_hint();
+        return res;
+    }
+
+    DWORD flags = endpoint.use_tls ? WINHTTP_FLAG_SECURE : 0;
+    WinHttpHandle hRequest(WinHttpOpenRequest(hConnect, L"POST", path_w.c_str(),
+                                              nullptr, WINHTTP_NO_REFERER,
+                                              WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                              flags));
+    if (!hRequest) {
+        res.error_code = GetLastError();
+        res.network_error = true;
+        res.message = "WinHttpOpenRequest failed (code " + std::to_string(res.error_code) + ")";
+        res.proxifier_hint = build_proxifier_hint();
+        return res;
+    }
+
+    std::wstring headers = build_bearer_headers(L"Content-Type: application/json\r\n", req.api_key);
+    BOOL ok = WinHttpSendRequest(hRequest,
+                                 headers.c_str(), static_cast<DWORD>(headers.size()),
+                                 const_cast<char *>(payload.data()), static_cast<DWORD>(payload.size()),
+                                 static_cast<DWORD>(payload.size()), 0);
+    if (!ok || !WinHttpReceiveResponse(hRequest, nullptr)) {
+        res.error_code = GetLastError();
+        res.network_error = true;
+        res.message = "Network error contacting " + endpoint.host +
+                      " (WinHTTP code " + std::to_string(res.error_code) + ")";
+        res.proxifier_hint = build_proxifier_hint();
+        return res;
+    }
+
+    DWORD status_code = 0;
+    DWORD sc_size = sizeof(status_code);
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &sc_size, WINHTTP_NO_HEADER_INDEX);
+    res.http_status = static_cast<int>(status_code);
+
+    std::string body;
+    DWORD avail = 0;
+    while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+        size_t old_sz = body.size();
+        body.resize(old_sz + avail);
+        DWORD read_n = 0;
+        if (!WinHttpReadData(hRequest, body.data() + old_sz, avail, &read_n)) break;
+        body.resize(old_sz + read_n);
+    }
+
+    if (status_code != 200) {
+        if (status_code == 401 || status_code == 403) {
+            res.message = "Mistral API rejected the API key (HTTP " + std::to_string(status_code) + ").";
+        } else {
+            res.message = "Mistral HTTP " + std::to_string(status_code) +
+                          (body.empty() ? "" : (": " + body.substr(0, 200)));
+        }
+        return res;
+    }
+
+    if (!decode_speech_response_wav(body, res.wav_bytes, res.message)) {
+        return res;
+    }
+    res.ok = true;
+    return res;
+}
+
 std::vector<uint8_t> base64_decode(const std::string &in) {
     static const int8_t T[256] = {
         -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
@@ -353,26 +583,8 @@ bool WinHttpTtsTransport::synthesize(const TtsRequest &req,
     }
 
     std::vector<uint8_t> wav_bytes;
-    if (body.size() >= 4 && std::memcmp(body.data(), "RIFF", 4) == 0) {
-        wav_bytes.assign(body.begin(), body.end());
-    } else {
-        try {
-            json resp = json::parse(body);
-            std::string b64;
-            if (resp.is_object()) {
-                if (auto it = resp.find("audio_data"); it != resp.end() && it->is_string()) {
-                    b64 = it->get<std::string>();
-                }
-            }
-            if (b64.empty()) {
-                err_out = "Missing audio_data in JSON response";
-                return false;
-            }
-            wav_bytes = base64_decode(b64);
-        } catch (const std::exception &ex) {
-            err_out = std::string("Invalid JSON response: ") + ex.what();
-            return false;
-        }
+    if (!decode_speech_response_wav(body, wav_bytes, err_out)) {
+        return false;
     }
 
     if (!extract_wav_pcm(wav_bytes, pcm_out)) {

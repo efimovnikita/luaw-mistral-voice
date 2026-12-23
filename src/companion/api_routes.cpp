@@ -3,6 +3,7 @@
 #include "core/credentials.hpp"
 #include "core/dll_inspector.hpp"
 #include "core/steam_locator.hpp"
+#include "core/voice_router.hpp"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -126,6 +127,129 @@ json proxy_info_to_json(const WinHttpProxyInfo &p) {
         {"summary", p.summary},
     };
 }
+
+std::string to_lower_ascii(std::string s) {
+    for (char &c : s) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return s;
+}
+
+std::vector<std::string> dedupe_nonempty_strings(const json &arr) {
+    std::vector<std::string> out;
+    for (const auto &item : arr) {
+        if (!item.is_string()) continue;
+        std::string v = trim_copy(item.get<std::string>());
+        if (v.empty()) continue;
+        if (std::find(out.begin(), out.end(), v) == out.end()) {
+            out.push_back(std::move(v));
+        }
+    }
+    return out;
+}
+
+std::string extract_voice_type(const json &item) {
+    if (auto it = item.find("is_custom"); it != item.end() && it->is_boolean()) {
+        return it->get<bool>() ? "custom" : "preset";
+    }
+    if (auto it = item.find("preset"); it != item.end() && it->is_boolean()) {
+        return it->get<bool>() ? "preset" : "custom";
+    }
+    if (auto it = item.find("type"); it != item.end() && it->is_string()) {
+        const std::string t = to_lower_ascii(item.value("type", ""));
+        if (t == "custom" || t == "cloned" || t == "user" || t == "private") return "custom";
+        if (t == "preset" || t == "public" || t == "default" || t == "system") return "preset";
+    }
+    if (auto it = item.find("source"); it != item.end() && it->is_string()) {
+        const std::string s = to_lower_ascii(item.value("source", ""));
+        if (s == "custom" || s == "cloned" || s == "user") return "custom";
+    }
+    if (auto it = item.find("owner"); it != item.end() && it->is_string()) {
+        const std::string o = to_lower_ascii(item.value("owner", ""));
+        if (!o.empty() && o != "mistral" && o != "system" && o != "public") return "custom";
+    }
+    return "preset";
+}
+
+json normalize_voices_payload(const std::string &raw_body) {
+    json voices = json::array();
+    if (raw_body.empty()) return voices;
+    json parsed = json::parse(raw_body);
+    const json *list = nullptr;
+    if (parsed.is_array()) {
+        list = &parsed;
+    } else if (parsed.is_object()) {
+        if (auto it = parsed.find("items"); it != parsed.end() && it->is_array()) {
+            list = &(*it);
+        } else if (auto it2 = parsed.find("voices"); it2 != parsed.end() && it2->is_array()) {
+            list = &(*it2);
+        } else if (auto it3 = parsed.find("data"); it3 != parsed.end() && it3->is_array()) {
+            list = &(*it3);
+        }
+    }
+    if (!list) return voices;
+
+    for (const auto &item : *list) {
+        if (!item.is_object()) continue;
+        std::string id;
+        if (auto it = item.find("id"); it != item.end() && it->is_string()) {
+            id = trim_copy(it->get<std::string>());
+        } else if (auto it2 = item.find("voice_id"); it2 != item.end() && it2->is_string()) {
+            id = trim_copy(it2->get<std::string>());
+        }
+        if (id.empty()) continue;
+
+        std::string name = id;
+        if (auto it = item.find("name"); it != item.end() && it->is_string()) {
+            std::string candidate = trim_copy(it->get<std::string>());
+            if (!candidate.empty()) name = std::move(candidate);
+        }
+
+        std::string gender;
+        if (auto it = item.find("gender"); it != item.end() && it->is_string()) {
+            gender = to_lower_ascii(trim_copy(it->get<std::string>()));
+        }
+
+        json languages = json::array();
+        if (auto it = item.find("languages"); it != item.end() && it->is_array()) {
+            for (const auto &lang : *it) {
+                if (lang.is_string()) {
+                    std::string ls = trim_copy(lang.get<std::string>());
+                    if (!ls.empty()) languages.push_back(ls);
+                }
+            }
+        } else if (auto it2 = item.find("language"); it2 != item.end() && it2->is_string()) {
+            std::string ls = trim_copy(it2->get<std::string>());
+            if (!ls.empty()) languages.push_back(ls);
+        }
+
+        std::string accent;
+        if (auto it = item.find("accent"); it != item.end() && it->is_string()) {
+            accent = trim_copy(it->get<std::string>());
+        }
+
+        std::string description;
+        if (auto it = item.find("description"); it != item.end() && it->is_string()) {
+            description = trim_copy(it->get<std::string>());
+        }
+
+        voices.push_back(json{
+            {"id", id},
+            {"name", name},
+            {"type", extract_voice_type(item)},
+            {"gender", gender},
+            {"languages", std::move(languages)},
+            {"accent", accent},
+            {"description", description},
+        });
+    }
+    return voices;
+}
+
+constexpr const char *kDefaultPreviewPhrase =
+    "United 412, cleared for takeoff runway 27 Left, wind 260 at 8.";
 
 } // namespace
 
@@ -409,6 +533,136 @@ void CompanionServer::setup_routes() {
                 cfg.model = model;
             }
 
+            if (auto it = body.find("voice_mode"); it != body.end()) {
+                if (!it->is_string()) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "'voice_mode' must be a string."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                const std::string vm = trim_copy(it->get<std::string>());
+                if (!is_valid_voice_mode(vm)) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "Invalid 'voice_mode' (expected 'slots' or 'callsign_pool')."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                cfg.voice_mode = vm;
+            }
+
+            if (auto it = body.find("clean_pocket_text"); it != body.end()) {
+                if (!it->is_boolean()) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "'clean_pocket_text' must be a boolean."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                cfg.clean_pocket_text = it->get<bool>();
+            }
+
+            if (auto sit = body.find("speech"); sit != body.end()) {
+                if (!sit->is_object()) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "'speech' must be an object."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                if (auto it = sit->find("expressiveness"); it != sit->end()) {
+                    if (it->is_null()) {
+                        cfg.speech.expressiveness.reset();
+                    } else if (it->is_number()) {
+                        auto norm = normalize_expressiveness(it->get<double>());
+                        if (!norm.has_value()) {
+                            res.status = 400;
+                            res.set_content(json{{"ok", false}, {"error", "'speech.expressiveness' must be a finite number."}}.dump(),
+                                            "application/json; charset=utf-8");
+                            return;
+                        }
+                        cfg.speech.expressiveness = *norm;
+                    } else {
+                        res.status = 400;
+                        res.set_content(json{{"ok", false}, {"error", "'speech.expressiveness' must be a number or null."}}.dump(),
+                                        "application/json; charset=utf-8");
+                        return;
+                    }
+                }
+                if (auto it = sit->find("pace"); it != sit->end()) {
+                    if (!it->is_string() || !is_valid_pace(trim_copy(it->get<std::string>()))) {
+                        res.status = 400;
+                        res.set_content(json{{"ok", false}, {"error", "Invalid 'speech.pace' (expected 'normal', 'fast', or 'slow')."}}.dump(),
+                                        "application/json; charset=utf-8");
+                        return;
+                    }
+                    cfg.speech.pace = trim_copy(it->get<std::string>());
+                }
+                if (auto it = sit->find("insert_pauses"); it != sit->end()) {
+                    if (!it->is_boolean()) {
+                        res.status = 400;
+                        res.set_content(json{{"ok", false}, {"error", "'speech.insert_pauses' must be a boolean."}}.dump(),
+                                        "application/json; charset=utf-8");
+                        return;
+                    }
+                    cfg.speech.insert_pauses = it->get<bool>();
+                }
+                if (auto it = sit->find("emergency_heuristics"); it != sit->end()) {
+                    if (!it->is_boolean()) {
+                        res.status = 400;
+                        res.set_content(json{{"ok", false}, {"error", "'speech.emergency_heuristics' must be a boolean."}}.dump(),
+                                        "application/json; charset=utf-8");
+                        return;
+                    }
+                    cfg.speech.emergency_heuristics = it->get<bool>();
+                }
+            }
+
+            if (auto vit = body.find("voices"); vit != body.end()) {
+                if (!vit->is_object()) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "'voices' must be an object."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                for (auto &[slot, val] : vit->items()) {
+                    if (!val.is_string()) {
+                        res.status = 400;
+                        res.set_content(json{{"ok", false}, {"error", "Each entry in 'voices' must be a string."}}.dump(),
+                                        "application/json; charset=utf-8");
+                        return;
+                    }
+                    const std::string vid = trim_copy(val.get<std::string>());
+                    if (!vid.empty()) {
+                        cfg.voices[slot] = vid;
+                    }
+                }
+            }
+
+            if (auto pit = body.find("voice_pools"); pit != body.end()) {
+                if (!pit->is_object()) {
+                    res.status = 400;
+                    res.set_content(json{{"ok", false}, {"error", "'voice_pools' must be an object."}}.dump(),
+                                    "application/json; charset=utf-8");
+                    return;
+                }
+                if (auto it = pit->find("male"); it != pit->end()) {
+                    if (!it->is_array()) {
+                        res.status = 400;
+                        res.set_content(json{{"ok", false}, {"error", "'voice_pools.male' must be an array."}}.dump(),
+                                        "application/json; charset=utf-8");
+                        return;
+                    }
+                    cfg.voice_pools.male = dedupe_nonempty_strings(*it);
+                }
+                if (auto it = pit->find("female"); it != pit->end()) {
+                    if (!it->is_array()) {
+                        res.status = 400;
+                        res.set_content(json{{"ok", false}, {"error", "'voice_pools.female' must be an array."}}.dump(),
+                                        "application/json; charset=utf-8");
+                        return;
+                    }
+                    cfg.voice_pools.female = dedupe_nonempty_strings(*it);
+                }
+            }
+
             const bool clear_api_key = body.value("clear_api_key", false);
             bool has_new_key = false;
             std::string new_key;
@@ -532,6 +786,156 @@ void CompanionServer::setup_routes() {
         };
         res.set_header("Cache-Control", "no-store");
         res.set_content(out.dump(), "application/json; charset=utf-8");
+    });
+
+    server_->Get("/api/voices", [this](const httplib::Request &, httplib::Response &res) {
+        record_activity();
+        res.set_header("Cache-Control", "no-store");
+
+        std::string source;
+        const fs::path gd = current_game_dir(source);
+        const StoragePaths paths = resolve_storage_paths(gd, options_.storage_env);
+        const std::string raw_json_key = read_raw_json_api_key(paths.config_path);
+        const std::string api_key = resolve_api_key_with_source(raw_json_key, options_.api_key_sources).key;
+
+        if (api_key.empty()) {
+            res.status = 400;
+            res.set_content(json{
+                {"ok", false},
+                {"error", "No Mistral API key configured."},
+                {"voices", json::array()},
+            }.dump(), "application/json; charset=utf-8");
+            return;
+        }
+
+        const MistralVoicesResult result = fetch_mistral_voices(api_key, options_.mistral_endpoint);
+        if (!result.ok) {
+            if (result.http_status == 401 || result.http_status == 403) {
+                res.status = result.http_status;
+            } else {
+                res.status = 502;
+            }
+            res.set_content(json{
+                {"ok", false},
+                {"error", result.message},
+                {"http_status", result.http_status},
+                {"network_error", result.network_error},
+                {"proxifier_hint", result.proxifier_hint},
+                {"voices", json::array()},
+            }.dump(), "application/json; charset=utf-8");
+            return;
+        }
+
+        try {
+            json voices = normalize_voices_payload(result.body);
+            res.status = 200;
+            res.set_content(json{
+                {"ok", true},
+                {"count", voices.size()},
+                {"voices", std::move(voices)},
+            }.dump(), "application/json; charset=utf-8");
+        } catch (const std::exception &e) {
+            res.status = 502;
+            res.set_content(json{
+                {"ok", false},
+                {"error", std::string("Failed to parse Mistral voices response: ") + e.what()},
+                {"voices", json::array()},
+            }.dump(), "application/json; charset=utf-8");
+        }
+    });
+
+    server_->Post("/api/preview", [this](const httplib::Request &req, httplib::Response &res) {
+        record_activity();
+        if (!require_csrf(req, res)) return;
+        res.set_header("Cache-Control", "no-store");
+
+        try {
+            json body = req.body.empty() ? json::object() : json::parse(req.body);
+            if (!body.is_object()) {
+                res.status = 400;
+                res.set_content(json{{"ok", false}, {"error", "Request body must be a JSON object."}}.dump(),
+                                "application/json; charset=utf-8");
+                return;
+            }
+
+            std::string voice_id;
+            if (auto it = body.find("voice_id"); it != body.end() && it->is_string()) {
+                voice_id = trim_copy(it->get<std::string>());
+            }
+            if (voice_id.empty()) {
+                res.status = 400;
+                res.set_content(json{{"ok", false}, {"error", "Missing or empty 'voice_id'."}}.dump(),
+                                "application/json; charset=utf-8");
+                return;
+            }
+
+            std::string text = kDefaultPreviewPhrase;
+            if (auto it = body.find("text"); it != body.end() && it->is_string()) {
+                std::string t = trim_copy(it->get<std::string>());
+                if (!t.empty()) text = std::move(t);
+            }
+
+            std::string source;
+            const fs::path gd = current_game_dir(source);
+            const StoragePaths paths = resolve_storage_paths(gd, options_.storage_env);
+            MistralConfig cfg;
+            std::error_code ec;
+            if (fs::exists(paths.config_path, ec)) {
+                cfg.load_from_file(paths.config_path, paths.log_dir, options_.api_key_sources);
+            }
+            const std::string raw_json_key = read_raw_json_api_key(paths.config_path);
+            const std::string api_key = resolve_api_key_with_source(raw_json_key, options_.api_key_sources).key;
+            if (api_key.empty()) {
+                res.status = 400;
+                res.set_content(json{{"ok", false}, {"error", "No Mistral API key configured."}}.dump(),
+                                "application/json; charset=utf-8");
+                return;
+            }
+
+            TtsRequest tts_req;
+            tts_req.api_key = api_key;
+            tts_req.model = cfg.model;
+            if (auto it = body.find("model"); it != body.end() && it->is_string()) {
+                std::string m = trim_copy(it->get<std::string>());
+                if (!m.empty()) tts_req.model = std::move(m);
+            }
+            tts_req.voice_id = voice_id;
+            tts_req.text = text;
+            tts_req.expressiveness = cfg.speech.expressiveness;
+            if (auto it = body.find("expressiveness"); it != body.end()) {
+                if (it->is_null()) {
+                    tts_req.expressiveness.reset();
+                } else if (it->is_number()) {
+                    tts_req.expressiveness = normalize_expressiveness(it->get<double>());
+                }
+            }
+
+            const MistralPreviewResult result = synthesize_mistral_wav(tts_req, options_.mistral_endpoint);
+            if (!result.ok) {
+                if (result.http_status == 401 || result.http_status == 403) {
+                    res.status = result.http_status;
+                } else {
+                    res.status = 502;
+                }
+                res.set_content(json{
+                    {"ok", false},
+                    {"error", result.message},
+                    {"http_status", result.http_status},
+                    {"network_error", result.network_error},
+                    {"proxifier_hint", result.proxifier_hint},
+                }.dump(), "application/json; charset=utf-8");
+                return;
+            }
+
+            std::string wav_str(reinterpret_cast<const char *>(result.wav_bytes.data()),
+                                result.wav_bytes.size());
+            res.status = 200;
+            res.set_content(std::move(wav_str), "audio/wav");
+        } catch (const std::exception &e) {
+            res.status = 400;
+            res.set_content(json{{"ok", false}, {"error", e.what()}}.dump(),
+                            "application/json; charset=utf-8");
+        }
     });
 
     server_->Post("/api/game-dir", [this](const httplib::Request &req, httplib::Response &res) {

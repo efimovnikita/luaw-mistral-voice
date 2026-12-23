@@ -167,6 +167,135 @@
     }
     .toast.ok { color: #86efac; }
     .toast.err { color: #fca5a5; }
+    .slot-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+    }
+    @media (max-width: 640px) {
+      .slot-grid { grid-template-columns: 1fr; }
+    }
+    .slot-item label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .slot-item input {
+      width: 100%;
+      min-width: 0;
+    }
+    .pool-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 6px 0 8px;
+      min-height: 28px;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #0d1218;
+      font-family: Consolas, monospace;
+      font-size: 0.8rem;
+    }
+    .chip button {
+      padding: 0 4px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.9rem;
+      line-height: 1;
+    }
+    .chip button:hover { color: var(--err); background: transparent; }
+    .filter-bar {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr 1fr 1fr;
+      gap: 8px;
+      margin: 12px 0;
+    }
+    @media (max-width: 680px) {
+      .filter-bar { grid-template-columns: 1fr 1fr; }
+    }
+    .filter-bar input,
+    .filter-bar select { min-width: 0; width: 100%; }
+    .voice-table-wrap {
+      max-height: 320px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #0d1218;
+    }
+    table.voice-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.83rem;
+    }
+    table.voice-table th,
+    table.voice-table td {
+      padding: 7px 9px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: middle;
+    }
+    table.voice-table th {
+      position: sticky;
+      top: 0;
+      background: #131a23;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .voice-id {
+      font-family: Consolas, monospace;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .preview-bar {
+      margin-top: 10px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .preview-bar audio {
+      flex: 1;
+      min-width: 240px;
+      height: 36px;
+    }
+    .check-row {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 0.88rem;
+    }
+    .check-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .expr-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .expr-row input[type="range"] { flex: 1; min-width: 140px; }
+    .expr-row input[type="number"] {
+      width: 80px;
+      padding: 6px 8px;
+      background: #0d1218;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-family: Consolas, monospace;
+    }
     footer {
       font-size: 0.8rem;
       color: var(--muted);
@@ -241,6 +370,130 @@
         <div id="connDiagProxy" class="subtitle" style="margin-top: 4px;"></div>
         <div id="connDiagHint" class="diag-hint" style="display: none;"></div>
       </div>
+    </section>
+
+    <section class="card">
+      <h2>Mistral Voice Catalog &amp; Preview</h2>
+      <div class="row">
+        <button id="loadVoicesBtn" class="primary">Load Voices</button>
+        <span id="voicesCount" class="subtitle">No voices loaded yet.</span>
+      </div>
+      <div class="field" style="margin-top: 12px;">
+        <label class="field-label" for="previewTextInput">Preview ATC Phrase</label>
+        <input id="previewTextInput" type="text" style="width: 100%;" value="United 412, cleared for takeoff runway 27 Left, wind 260 at 8.">
+      </div>
+      <div class="preview-bar">
+        <audio id="previewAudio" controls></audio>
+        <span id="previewToast" class="toast" style="margin-top: 0;"></span>
+      </div>
+      <div class="filter-bar">
+        <input id="voiceSearchInput" type="text" placeholder="Search name or ID...">
+        <select id="voiceTypeFilter">
+          <option value="">All types</option>
+          <option value="preset">Preset</option>
+          <option value="custom">Custom</option>
+        </select>
+        <select id="voiceLangFilter">
+          <option value="">All languages / accents</option>
+        </select>
+        <select id="voiceGenderFilter">
+          <option value="">All genders</option>
+          <option value="male">Male</option>
+          <option value="female">Female</option>
+        </select>
+      </div>
+      <div class="voice-table-wrap">
+        <table class="voice-table">
+          <thead>
+            <tr>
+              <th>Voice</th>
+              <th>Type</th>
+              <th>Lang / Accent</th>
+              <th>Gender</th>
+              <th>Pools</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="voicesTbody">
+            <tr><td colspan="6" class="subtitle" style="text-align: center; padding: 14px;">Click "Load Voices" to fetch your Mistral preset and custom voices.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <datalist id="voiceIdList"></datalist>
+    </section>
+
+    <section class="card">
+      <h2>Voice Mode, Game Slots &amp; Pools</h2>
+      <div class="field">
+        <span class="field-label">Voice Assignment Mode</span>
+        <div class="radio-row">
+          <label><input type="radio" name="voiceMode" value="callsign_pool" checked> <code>callsign_pool</code> (Callsign Binding + shuffle bag)</label>
+          <label><input type="radio" name="voiceMode" value="slots"> <code>slots</code> (Classic 6 Game Slots 1:1)</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">6 Game Slots (<code>voices</code> — also used as fallback)</span>
+        <div class="slot-grid">
+          <div class="slot-item"><label for="slot_george"><span>george</span><span>male</span></label><input id="slot_george" type="text" list="voiceIdList"></div>
+          <div class="slot-item"><label for="slot_michael"><span>michael</span><span>male</span></label><input id="slot_michael" type="text" list="voiceIdList"></div>
+          <div class="slot-item"><label for="slot_bill_boerst"><span>bill_boerst</span><span>male</span></label><input id="slot_bill_boerst" type="text" list="voiceIdList"></div>
+          <div class="slot-item"><label for="slot_eve"><span>eve</span><span>female</span></label><input id="slot_eve" type="text" list="voiceIdList"></div>
+          <div class="slot-item"><label for="slot_mary"><span>mary</span><span>female</span></label><input id="slot_mary" type="text" list="voiceIdList"></div>
+          <div class="slot-item"><label for="slot_jane"><span>jane</span><span>female</span></label><input id="slot_jane" type="text" list="voiceIdList"></div>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">Male Voice Pool</span>
+        <div id="malePoolChips" class="pool-chips"></div>
+        <div class="row">
+          <input id="addMalePoolInput" type="text" list="voiceIdList" placeholder="Add voice ID to male pool">
+          <button id="addMalePoolBtn" type="button">Add</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">Female Voice Pool</span>
+        <div id="femalePoolChips" class="pool-chips"></div>
+        <div class="row">
+          <input id="addFemalePoolInput" type="text" list="voiceIdList" placeholder="Add voice ID to female pool">
+          <button id="addFemalePoolBtn" type="button">Add</button>
+        </div>
+      </div>
+
+      <h2 style="margin-top: 18px;">Speech Pacing &amp; Expressiveness</h2>
+      <div class="field">
+        <div class="check-row">
+          <label><input id="cleanPocketTextChk" type="checkbox" checked> Enable <code>clean_pocket_text</code> (rewrite Pocket TTS artifacts)</label>
+          <label><input id="insertPausesChk" type="checkbox"> Insert <code>[pause]</code> markers after callsigns / separators</label>
+          <label><input id="emergencyHeuristicsChk" type="checkbox"> Enable <code>emergency_heuristics</code> (going around / mayday / pan-pan / unable)</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="paceSelect">Speech Pace</label>
+        <select id="paceSelect" style="max-width: 240px;">
+          <option value="normal">normal (default)</option>
+          <option value="fast">fast</option>
+          <option value="slow">slow</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <div class="expr-row">
+          <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem;">
+            <input id="exprEnabledChk" type="checkbox"> Custom <code>expressiveness</code> (1.0 &ndash; 4.0)
+          </label>
+          <input id="exprRange" type="range" min="1.0" max="4.0" step="0.1" value="2.0" disabled>
+          <input id="exprNumber" type="number" min="1.0" max="4.0" step="0.1" value="2.0" disabled>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top: 14px;">
+        <button id="saveVoiceSettingsBtn" class="primary">Save Voice &amp; Speech Settings</button>
+      </div>
+      <div id="voiceSettingsToast" class="toast"></div>
     </section>
 
     <section class="card">
@@ -353,6 +606,244 @@
       }
     }
 
+    const GAME_SLOTS = ['george', 'michael', 'bill_boerst', 'eve', 'mary', 'jane'];
+    let loadedVoices = [];
+    let malePool = [];
+    let femalePool = [];
+    let lastPreviewUrl = null;
+
+    function setVoiceSettingsToast(msg, kind = '') {
+      const el = $('voiceSettingsToast');
+      el.textContent = msg || '';
+      el.className = 'toast' + (kind ? ' ' + kind : '');
+    }
+
+    function setPreviewToast(msg, kind = '') {
+      const el = $('previewToast');
+      el.textContent = msg || '';
+      el.className = 'toast' + (kind ? ' ' + kind : '');
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderPoolChips(containerId, list, poolName) {
+      const box = $(containerId);
+      box.innerHTML = '';
+      if (!list.length) {
+        const empty = document.createElement('span');
+        empty.className = 'subtitle';
+        empty.textContent = 'Empty (falls back to Game Slots)';
+        box.appendChild(empty);
+        return;
+      }
+      list.forEach((id) => {
+        const chip = document.createElement('span');
+        chip.className = 'chip';
+        const label = document.createElement('span');
+        label.textContent = id;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.title = 'Remove';
+        btn.textContent = '×';
+        btn.addEventListener('click', () => {
+          if (poolName === 'male') malePool = malePool.filter((v) => v !== id);
+          else femalePool = femalePool.filter((v) => v !== id);
+          renderPools();
+          renderVoicesTable();
+        });
+        chip.appendChild(label);
+        chip.appendChild(btn);
+        box.appendChild(chip);
+      });
+    }
+
+    function renderPools() {
+      renderPoolChips('malePoolChips', malePool, 'male');
+      renderPoolChips('femalePoolChips', femalePool, 'female');
+    }
+
+    function togglePoolMember(poolName, id, checked) {
+      const list = poolName === 'male' ? malePool : femalePool;
+      const idx = list.indexOf(id);
+      if (checked && idx === -1) list.push(id);
+      if (!checked && idx !== -1) list.splice(idx, 1);
+      renderPools();
+    }
+
+    function populateLanguageFilter() {
+      const sel = $('voiceLangFilter');
+      const prev = sel.value;
+      const vals = new Set();
+      loadedVoices.forEach((v) => {
+        (v.languages || []).forEach((l) => { if (l) vals.add(l); });
+        if (v.accent) vals.add(v.accent);
+      });
+      sel.innerHTML = '<option value="">All languages / accents</option>';
+      Array.from(vals).sort().forEach((item) => {
+        const opt = document.createElement('option');
+        opt.value = item;
+        opt.textContent = item;
+        sel.appendChild(opt);
+      });
+      if (prev && vals.has(prev)) sel.value = prev;
+    }
+
+    function populateVoiceDatalist() {
+      const dl = $('voiceIdList');
+      dl.innerHTML = '';
+      loadedVoices.forEach((v) => {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.label = v.name && v.name !== v.id ? `${v.name} (${v.type})` : v.type;
+        dl.appendChild(opt);
+      });
+    }
+
+    async function previewVoice(voiceId, btn) {
+      const text = $('previewTextInput').value.trim();
+      const exprEnabled = $('exprEnabledChk').checked;
+      const payload = { voice_id: voiceId, text };
+      if (exprEnabled) {
+        payload.expressiveness = parseFloat($('exprNumber').value);
+      } else {
+        payload.expressiveness = null;
+      }
+      if (btn) btn.disabled = true;
+      setPreviewToast(`Synthesizing preview for ${voiceId}...`, '');
+      try {
+        const res = await fetch('/api/preview', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrfToken,
+          },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const j = await res.json();
+            if (j.error) errMsg = j.error;
+          } catch (_) {}
+          setPreviewToast(`Preview failed: ${errMsg}`, 'err');
+          return;
+        }
+        const blob = await res.blob();
+        if (lastPreviewUrl) URL.revokeObjectURL(lastPreviewUrl);
+        lastPreviewUrl = URL.createObjectURL(blob);
+        const audio = $('previewAudio');
+        audio.src = lastPreviewUrl;
+        await audio.play().catch(() => {});
+        setPreviewToast(`Playing ${voiceId}`, 'ok');
+      } catch (e) {
+        setPreviewToast('Preview request failed.', 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function renderVoicesTable() {
+      const tbody = $('voicesTbody');
+      if (!loadedVoices.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="subtitle" style="text-align: center; padding: 14px;">No voices loaded.</td></tr>';
+        return;
+      }
+      const q = $('voiceSearchInput').value.trim().toLowerCase();
+      const typeFilter = $('voiceTypeFilter').value;
+      const langFilter = $('voiceLangFilter').value;
+      const genderFilter = $('voiceGenderFilter').value;
+
+      const filtered = loadedVoices.filter((v) => {
+        if (q && !(`${v.name} ${v.id}`.toLowerCase().includes(q))) return false;
+        if (typeFilter && v.type !== typeFilter) return false;
+        if (genderFilter && (v.gender || '').toLowerCase() !== genderFilter) return false;
+        if (langFilter) {
+          const langs = v.languages || [];
+          if (!langs.includes(langFilter) && v.accent !== langFilter) return false;
+        }
+        return true;
+      });
+
+      $('voicesCount').textContent = `${filtered.length} of ${loadedVoices.length} voices shown`;
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="subtitle" style="text-align: center; padding: 14px;">No voices match current filters.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = '';
+      filtered.forEach((v) => {
+        const tr = document.createElement('tr');
+        const langParts = [];
+        if (Array.isArray(v.languages) && v.languages.length) langParts.push(v.languages.join(', '));
+        if (v.accent) langParts.push(v.accent);
+        const typeBadge = v.type === 'custom'
+          ? '<span class="badge warn">Custom</span>'
+          : '<span class="badge neutral">Preset</span>';
+
+        const tdName = document.createElement('td');
+        tdName.innerHTML = `<div>${escapeHtml(v.name || v.id)}</div><div class="voice-id">${escapeHtml(v.id)}</div>`;
+
+        const tdType = document.createElement('td');
+        tdType.innerHTML = typeBadge;
+
+        const tdLang = document.createElement('td');
+        tdLang.textContent = langParts.join(' · ') || '—';
+
+        const tdGender = document.createElement('td');
+        tdGender.textContent = v.gender || '—';
+
+        const tdPools = document.createElement('td');
+        const lblM = document.createElement('label');
+        lblM.style.marginRight = '8px';
+        lblM.style.whiteSpace = 'nowrap';
+        const chkM = document.createElement('input');
+        chkM.type = 'checkbox';
+        chkM.checked = malePool.includes(v.id);
+        chkM.addEventListener('change', () => togglePoolMember('male', v.id, chkM.checked));
+        lblM.appendChild(chkM);
+        lblM.appendChild(document.createTextNode(' M'));
+
+        const lblF = document.createElement('label');
+        lblF.style.whiteSpace = 'nowrap';
+        const chkF = document.createElement('input');
+        chkF.type = 'checkbox';
+        chkF.checked = femalePool.includes(v.id);
+        chkF.addEventListener('change', () => togglePoolMember('female', v.id, chkF.checked));
+        lblF.appendChild(chkF);
+        lblF.appendChild(document.createTextNode(' F'));
+
+        tdPools.appendChild(lblM);
+        tdPools.appendChild(lblF);
+
+        const tdAct = document.createElement('td');
+        const pbtn = document.createElement('button');
+        pbtn.type = 'button';
+        pbtn.textContent = 'Preview';
+        pbtn.addEventListener('click', () => previewVoice(v.id, pbtn));
+        tdAct.appendChild(pbtn);
+
+        tr.appendChild(tdName);
+        tr.appendChild(tdType);
+        tr.appendChild(tdLang);
+        tr.appendChild(tdGender);
+        tr.appendChild(tdPools);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      });
+    }
+
+    function syncExprControls() {
+      const enabled = $('exprEnabledChk').checked;
+      $('exprRange').disabled = !enabled;
+      $('exprNumber').disabled = !enabled;
+    }
+
     function renderConfig(cfg) {
       if (!cfg) return;
       if (document.activeElement !== $('modelInput')) {
@@ -367,6 +858,41 @@
         ? `(${cfg.api_key_masked || 'Configured'} · ${sourceLabel(cfg.api_key_source)})`
         : '(Not configured)';
       $('apiKeyCurrentMeta').textContent = meta;
+
+      const vm = cfg.voice_mode === 'slots' ? 'slots' : 'callsign_pool';
+      const vmRadio = document.querySelector(`input[name="voiceMode"][value="${vm}"]`);
+      if (vmRadio) vmRadio.checked = true;
+
+      if (cfg.voices && typeof cfg.voices === 'object') {
+        GAME_SLOTS.forEach((slot) => {
+          const inp = $('slot_' + slot);
+          if (inp && document.activeElement !== inp) {
+            inp.value = cfg.voices[slot] || '';
+          }
+        });
+      }
+
+      if (cfg.voice_pools && typeof cfg.voice_pools === 'object') {
+        malePool = Array.isArray(cfg.voice_pools.male) ? [...cfg.voice_pools.male] : [];
+        femalePool = Array.isArray(cfg.voice_pools.female) ? [...cfg.voice_pools.female] : [];
+        renderPools();
+        renderVoicesTable();
+      }
+
+      $('cleanPocketTextChk').checked = cfg.clean_pocket_text !== false;
+      if (cfg.speech && typeof cfg.speech === 'object') {
+        $('paceSelect').value = cfg.speech.pace || 'normal';
+        $('insertPausesChk').checked = Boolean(cfg.speech.insert_pauses);
+        $('emergencyHeuristicsChk').checked = Boolean(cfg.speech.emergency_heuristics);
+        if (typeof cfg.speech.expressiveness === 'number') {
+          $('exprEnabledChk').checked = true;
+          $('exprRange').value = String(cfg.speech.expressiveness);
+          $('exprNumber').value = String(cfg.speech.expressiveness);
+        } else {
+          $('exprEnabledChk').checked = false;
+        }
+        syncExprControls();
+      }
     }
 
     function renderConnectionDiag(data) {
@@ -500,6 +1026,88 @@
     $('refreshBtn').addEventListener('click', () => {
       setToast('');
       refresh();
+    });
+
+    $('loadVoicesBtn').addEventListener('click', async () => {
+      const btn = $('loadVoicesBtn');
+      btn.disabled = true;
+      setPreviewToast('Loading voices from Mistral API...', '');
+      try {
+        const res = await fetch('/api/voices', { cache: 'no-store' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setPreviewToast(data.error || 'Failed to load voices.', 'err');
+          return;
+        }
+        loadedVoices = Array.isArray(data.voices) ? data.voices : [];
+        populateLanguageFilter();
+        populateVoiceDatalist();
+        renderVoicesTable();
+        setPreviewToast(`Loaded ${loadedVoices.length} voice(s).`, 'ok');
+      } catch (e) {
+        setPreviewToast('Failed to contact Companion App.', 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    ['voiceSearchInput', 'voiceTypeFilter', 'voiceLangFilter', 'voiceGenderFilter'].forEach((id) => {
+      $(id).addEventListener(id === 'voiceSearchInput' ? 'input' : 'change', renderVoicesTable);
+    });
+
+    $('addMalePoolBtn').addEventListener('click', () => {
+      const id = $('addMalePoolInput').value.trim();
+      if (!id) return;
+      if (!malePool.includes(id)) malePool.push(id);
+      $('addMalePoolInput').value = '';
+      renderPools();
+      renderVoicesTable();
+    });
+
+    $('addFemalePoolBtn').addEventListener('click', () => {
+      const id = $('addFemalePoolInput').value.trim();
+      if (!id) return;
+      if (!femalePool.includes(id)) femalePool.push(id);
+      $('addFemalePoolInput').value = '';
+      renderPools();
+      renderVoicesTable();
+    });
+
+    $('exprEnabledChk').addEventListener('change', syncExprControls);
+    $('exprRange').addEventListener('input', () => { $('exprNumber').value = $('exprRange').value; });
+    $('exprNumber').addEventListener('input', () => {
+      const v = parseFloat($('exprNumber').value);
+      if (!Number.isNaN(v)) $('exprRange').value = String(Math.min(4.0, Math.max(1.0, v)));
+    });
+
+    $('saveVoiceSettingsBtn').addEventListener('click', async () => {
+      const voice_mode = document.querySelector('input[name="voiceMode"]:checked')?.value || 'callsign_pool';
+      const voices = {};
+      GAME_SLOTS.forEach((slot) => {
+        const val = $('slot_' + slot).value.trim();
+        if (val) voices[slot] = val;
+      });
+      const exprEnabled = $('exprEnabledChk').checked;
+      const exprVal = exprEnabled ? parseFloat($('exprNumber').value) : null;
+      const payload = {
+        voice_mode,
+        clean_pocket_text: $('cleanPocketTextChk').checked,
+        voices,
+        voice_pools: { male: malePool, female: femalePool },
+        speech: {
+          expressiveness: exprVal,
+          pace: $('paceSelect').value,
+          insert_pauses: $('insertPausesChk').checked,
+          emergency_heuristics: $('emergencyHeuristicsChk').checked,
+        },
+      };
+      const { ok, data } = await apiPost('/api/config', payload);
+      if (ok) {
+        renderConfig(data);
+        setVoiceSettingsToast('Voice & speech settings saved to mistral_voice.json v2 (hot-reload ready).', 'ok');
+      } else {
+        setVoiceSettingsToast(data.error || 'Failed to save settings.', 'err');
+      }
     });
 
     $('exitBtn').addEventListener('click', async () => {

@@ -575,6 +575,244 @@ void test_connection_endpoint_with_mock_mistral() {
     server.stop();
 }
 
+void test_voices_preview_and_config_pools_expressiveness() {
+    TempDir tmp("voices");
+    const fs::path game_dir = tmp.path / L"game";
+    fs::create_directories(game_dir);
+
+    auto make_test_wav = []() {
+        std::string wav;
+        wav.reserve(48);
+        wav.append("RIFF", 4);
+        uint32_t riff_size = 40;
+        wav.append(reinterpret_cast<const char *>(&riff_size), 4);
+        wav.append("WAVE", 4);
+        wav.append("fmt ", 4);
+        uint32_t fmt_size = 16;
+        uint16_t audio_fmt = 1, channels = 1, block_align = 2, bits = 16;
+        uint32_t sample_rate = 24000, byte_rate = 48000;
+        wav.append(reinterpret_cast<const char *>(&fmt_size), 4);
+        wav.append(reinterpret_cast<const char *>(&audio_fmt), 2);
+        wav.append(reinterpret_cast<const char *>(&channels), 2);
+        wav.append(reinterpret_cast<const char *>(&sample_rate), 4);
+        wav.append(reinterpret_cast<const char *>(&byte_rate), 4);
+        wav.append(reinterpret_cast<const char *>(&block_align), 2);
+        wav.append(reinterpret_cast<const char *>(&bits), 2);
+        wav.append("data", 4);
+        uint32_t data_size = 4;
+        wav.append(reinterpret_cast<const char *>(&data_size), 4);
+        wav.append("\x01\x00\x02\x00", 4);
+        return wav;
+    };
+    const std::string mock_wav = make_test_wav();
+
+    std::string last_speech_body;
+    std::string last_speech_auth;
+    std::mutex mock_mu;
+
+    httplib::Server mock_mistral;
+    mock_mistral.Get("/v1/audio/voices", [](const httplib::Request &req, httplib::Response &res) {
+        if (req.get_header_value("Authorization") != "Bearer sk-voices-mock-key-4321") {
+            res.status = 401;
+            res.set_content(R"({"detail":"Unauthorized"})", "application/json");
+            return;
+        }
+        json payload = {
+            {"items", json::array({
+                {
+                    {"id", "gb_oliver_neutral"},
+                    {"name", "Oliver"},
+                    {"gender", "male"},
+                    {"languages", json::array({"en-GB"})},
+                    {"is_custom", false},
+                },
+                {
+                    {"id", "custom_atc_pilot_7"},
+                    {"name", "My Custom Pilot"},
+                    {"gender", "female"},
+                    {"languages", json::array({"en-US"})},
+                    {"is_custom", true},
+                    {"accent", "American"},
+                },
+            })},
+        };
+        res.status = 200;
+        res.set_content(payload.dump(), "application/json");
+    });
+
+    mock_mistral.Post("/v1/audio/speech", [&](const httplib::Request &req, httplib::Response &res) {
+        {
+            std::lock_guard<std::mutex> lk(mock_mu);
+            last_speech_auth = req.get_header_value("Authorization");
+            last_speech_body = req.body;
+        }
+        if (req.get_header_value("Authorization") != "Bearer sk-voices-mock-key-4321") {
+            res.status = 401;
+            res.set_content(R"({"detail":"Unauthorized"})", "application/json");
+            return;
+        }
+        res.status = 200;
+        res.set_content(mock_wav, "audio/wav");
+    });
+
+    const int mock_port = mock_mistral.bind_to_any_port("127.0.0.1");
+    CHECK(mock_port > 0);
+    std::thread mock_thread([&mock_mistral]() { mock_mistral.listen_after_bind(); });
+
+    std::string fake_cred = "sk-voices-mock-key-4321";
+    luaw::CompanionOptions opts;
+    opts.game_dir = game_dir;
+    opts.storage_env = make_isolated_env(tmp);
+    opts.disable_auto_detect = true;
+    opts.auto_exit_timeout = std::chrono::seconds(30);
+    opts.api_key_sources.read_credential = [&fake_cred]() { return fake_cred; };
+    opts.api_key_sources.read_process_env = []() { return std::string(); };
+    opts.api_key_sources.read_hkcu_env = []() { return std::string(); };
+    opts.write_credential = [&fake_cred](const std::string &k) { fake_cred = k; return true; };
+    opts.delete_credential = [&fake_cred]() { fake_cred.clear(); return true; };
+    opts.mistral_endpoint.host = "127.0.0.1";
+    opts.mistral_endpoint.port = static_cast<uint16_t>(mock_port);
+    opts.mistral_endpoint.use_tls = false;
+    opts.mistral_endpoint.voices_path = "/v1/audio/voices";
+    opts.mistral_endpoint.speech_path = "/v1/audio/speech";
+
+    luaw::CompanionServer server(opts);
+    CHECK(server.start());
+
+    httplib::Client cli("127.0.0.1", server.port());
+    cli.set_read_timeout(10, 0);
+    httplib::Headers hdr = {{"X-CSRF-Token", server.csrf_token()}};
+
+    // 1. GET /api/voices proxies both preset and custom voices without exposing API key.
+    {
+        auto r = cli.Get("/api/voices");
+        CHECK(r && r->status == 200);
+        CHECK(r->body.find("sk-voices-mock-key-4321") == std::string::npos);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["voices"].is_array());
+        CHECK(j["voices"].size() == 2);
+        CHECK(j["voices"][0]["id"] == "gb_oliver_neutral");
+        CHECK(j["voices"][0]["type"] == "preset");
+        CHECK(j["voices"][0]["gender"] == "male");
+        CHECK(j["voices"][1]["id"] == "custom_atc_pilot_7");
+        CHECK(j["voices"][1]["type"] == "custom");
+        CHECK(j["voices"][1]["gender"] == "female");
+        CHECK(j["voices"][1]["accent"] == "American");
+    }
+
+    // 2. POST /api/preview requires CSRF.
+    {
+        auto r = cli.Post("/api/preview", json{{"voice_id", "gb_oliver_neutral"}, {"text", "Roger"}}.dump(),
+                          "application/json");
+        CHECK(r && r->status == 403);
+    }
+
+    // 3. POST /api/preview validates non-empty voice_id.
+    {
+        auto r = cli.Post("/api/preview", hdr, json{{"voice_id", ""}}.dump(), "application/json");
+        CHECK(r && r->status == 400);
+    }
+
+    // 4. POST /api/preview returns audio/wav and forwards model/voice/text/expressiveness server-side.
+    {
+        json body = {
+            {"voice_id", "custom_atc_pilot_7"},
+            {"text", "United 412, cleared for takeoff runway 27 Left."},
+            {"expressiveness", 2.5},
+        };
+        auto r = cli.Post("/api/preview", hdr, body.dump(), "application/json");
+        CHECK(r && r->status == 200);
+        CHECK(r->get_header_value("Content-Type").find("audio/wav") != std::string::npos);
+        CHECK(r->body == mock_wav);
+
+        std::lock_guard<std::mutex> lk(mock_mu);
+        CHECK(last_speech_auth == "Bearer sk-voices-mock-key-4321");
+        auto req_j = json::parse(last_speech_body);
+        CHECK(req_j["voice_id"] == "custom_atc_pilot_7");
+        CHECK(req_j["input"] == "United 412, cleared for takeoff runway 27 Left.");
+        CHECK(req_j["response_format"] == "wav");
+        CHECK(req_j["expressiveness"] == 2.5);
+    }
+
+    // 5. POST /api/config saves voice_mode, all 6 Game Slots, male/female pools, clean_pocket_text, and speech settings.
+    const fs::path cfg_path = luaw::resolve_storage_paths(game_dir, opts.storage_env).config_path;
+    {
+        json body = {
+            {"voice_mode", "slots"},
+            {"clean_pocket_text", false},
+            {"speech", {
+                {"expressiveness", 3.2},
+                {"pace", "fast"},
+                {"insert_pauses", true},
+                {"emergency_heuristics", true},
+            }},
+            {"voices", {
+                {"george", "v_george"},
+                {"michael", "v_michael"},
+                {"bill_boerst", "v_bill"},
+                {"eve", "v_eve"},
+                {"mary", "v_mary"},
+                {"jane", "v_jane"},
+            }},
+            {"voice_pools", {
+                {"male", json::array({"gb_oliver_neutral", "en_paul_neutral", "gb_oliver_neutral"})},
+                {"female", json::array({"custom_atc_pilot_7", "gb_jane_neutral"})},
+            }},
+        };
+        auto r = cli.Post("/api/config", hdr, body.dump(), "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["voice_mode"] == "slots");
+        CHECK(j["clean_pocket_text"] == false);
+        CHECK(j["speech"]["expressiveness"] == 3.2);
+        CHECK(j["speech"]["pace"] == "fast");
+        CHECK(j["speech"]["insert_pauses"] == true);
+        CHECK(j["speech"]["emergency_heuristics"] == true);
+        CHECK(j["voices"]["george"] == "v_george");
+        CHECK(j["voices"]["jane"] == "v_jane");
+        CHECK(j["voice_pools"]["male"].size() == 2); // deduplicated
+        CHECK(j["voice_pools"]["female"].size() == 2);
+
+        // Verify valid mistral_voice.json v2 on disk (ready for DLL hot-reload).
+        std::ifstream in(cfg_path);
+        CHECK(in.good());
+        auto disk_j = json::parse(in);
+        CHECK(disk_j["schema_version"] == 2);
+        CHECK(disk_j["voice_mode"] == "slots");
+        CHECK(disk_j["clean_pocket_text"] == false);
+        CHECK(disk_j["speech"]["pace"] == "fast");
+        CHECK(disk_j["speech"]["insert_pauses"] == true);
+        CHECK(disk_j["speech"]["emergency_heuristics"] == true);
+        CHECK(disk_j["speech"]["expressiveness"] == 3.2);
+        CHECK(disk_j["voices"]["bill_boerst"] == "v_bill");
+        CHECK(disk_j["voice_pools"]["female"][0] == "custom_atc_pilot_7");
+    }
+
+    // 6. Invalid voice_mode or pace returns 400.
+    {
+        auto r1 = cli.Post("/api/config", hdr, json{{"voice_mode", "bogus"}}.dump(), "application/json");
+        CHECK(r1 && r1->status == 400);
+        auto r2 = cli.Post("/api/config", hdr, json{{"speech", {{"pace", "turbo"}}}}.dump(), "application/json");
+        CHECK(r2 && r2->status == 400);
+    }
+
+    // 7. Reset expressiveness back to null.
+    {
+        auto r = cli.Post("/api/config", hdr,
+                          json{{"speech", {{"expressiveness", nullptr}}}}.dump(),
+                          "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["speech"]["expressiveness"].is_null());
+    }
+
+    mock_mistral.stop();
+    if (mock_thread.joinable()) mock_thread.join();
+    server.stop();
+}
+
 } // namespace
 
 int main() {
@@ -585,6 +823,7 @@ int main() {
     test_explicit_shutdown();
     test_config_api_key_credential_manager_and_model();
     test_connection_endpoint_with_mock_mistral();
+    test_voices_preview_and_config_pools_expressiveness();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";
