@@ -265,7 +265,12 @@ json normalize_voices_payload(const std::string &raw_body) {
         }
         if (id.empty()) continue;
 
-        std::string name = id;
+        std::string slug;
+        if (auto it = item.find("slug"); it != item.end() && it->is_string()) {
+            slug = trim_copy(it->get<std::string>());
+        }
+
+        std::string name = slug.empty() ? id : slug;
         if (auto it = item.find("name"); it != item.end() && it->is_string()) {
             std::string candidate = trim_copy(it->get<std::string>());
             if (!candidate.empty()) name = std::move(candidate);
@@ -301,6 +306,7 @@ json normalize_voices_payload(const std::string &raw_body) {
 
         voices.push_back(json{
             {"id", id},
+            {"slug", slug},
             {"name", name},
             {"type", extract_voice_type(item)},
             {"gender", gender},

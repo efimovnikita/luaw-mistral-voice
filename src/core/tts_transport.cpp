@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstring>
+#include <unordered_set>
 
 using json = nlohmann::json;
 
@@ -292,24 +293,109 @@ MistralVoicesResult fetch_mistral_voices(const std::string &api_key,
 
     const std::wstring headers = build_bearer_headers(L"Accept: application/json\r\n", api_key);
     constexpr size_t kMaxVoicesBytes = 4 * 1024 * 1024;
-    RawHttpResponse http = perform_winhttp_request(
-        endpoint, L"GET", endpoint.voices_path, headers, "", 15000, kMaxVoicesBytes);
+    constexpr int kPageLimit = 100;
+    constexpr int kMaxPages = 50;
 
-    res.http_status = http.http_status;
-    res.error_code = http.error_code;
-    res.network_error = http.network_error;
-    res.proxifier_hint = http.proxifier_hint;
+    int offset = 0;
+    json combined_items = json::array();
+    std::unordered_set<std::string> seen_ids;
 
-    if (http.network_error) {
-        res.message = http.message;
-        return res;
+    for (int page = 0; page < kMaxPages; ++page) {
+        std::string req_path = endpoint.voices_path;
+        req_path += (req_path.find('?') == std::string::npos) ? "?" : "&";
+        req_path += "limit=" + std::to_string(kPageLimit) + "&offset=" + std::to_string(offset);
+
+        RawHttpResponse http = perform_winhttp_request(
+            endpoint, L"GET", req_path, headers, "", 15000, kMaxVoicesBytes);
+
+        res.http_status = http.http_status;
+        res.error_code = http.error_code;
+        res.network_error = http.network_error;
+        res.proxifier_hint = http.proxifier_hint;
+
+        if (http.network_error) {
+            res.message = http.message;
+            return res;
+        }
+        if (http.http_status < 200 || http.http_status >= 300) {
+            res.message = format_http_error(http.http_status, http.body);
+            return res;
+        }
+
+        try {
+            json parsed = json::parse(http.body);
+            const json *list = nullptr;
+            if (parsed.is_array()) {
+                list = &parsed;
+            } else if (parsed.is_object()) {
+                if (auto it = parsed.find("items"); it != parsed.end() && it->is_array()) {
+                    list = &(*it);
+                } else if (auto it2 = parsed.find("voices"); it2 != parsed.end() && it2->is_array()) {
+                    list = &(*it2);
+                } else if (auto it3 = parsed.find("data"); it3 != parsed.end() && it3->is_array()) {
+                    list = &(*it3);
+                }
+            }
+
+            if (!list) {
+                if (page == 0) {
+                    res.ok = true;
+                    res.body = std::move(http.body);
+                    return res;
+                }
+                break;
+            }
+
+            const size_t page_count = list->size();
+            size_t newly_added = 0;
+            for (const auto &item : *list) {
+                if (!item.is_object()) continue;
+                std::string key;
+                if (auto it = item.find("id"); it != item.end() && it->is_string()) {
+                    key = it->get<std::string>();
+                } else if (auto it2 = item.find("voice_id"); it2 != item.end() && it2->is_string()) {
+                    key = it2->get<std::string>();
+                }
+                if (!key.empty()) {
+                    if (!seen_ids.insert(key).second) continue;
+                }
+                combined_items.push_back(item);
+                ++newly_added;
+            }
+
+            int total = -1;
+            if (parsed.is_object()) {
+                if (auto tit = parsed.find("total"); tit != parsed.end() && tit->is_number_integer()) {
+                    total = tit->get<int>();
+                }
+            }
+
+            if (total < 0) {
+                // Non-paginated response (no 'total' metadata).
+                if (page == 0) {
+                    res.ok = true;
+                    res.body = std::move(http.body);
+                    return res;
+                }
+                break;
+            }
+
+            offset += static_cast<int>(page_count);
+            if (page_count == 0 || newly_added == 0 || offset >= total) {
+                break;
+            }
+        } catch (...) {
+            if (page == 0) {
+                res.ok = true;
+                res.body = std::move(http.body);
+                return res;
+            }
+            break;
+        }
     }
-    if (http.http_status >= 200 && http.http_status < 300) {
-        res.ok = true;
-        res.body = std::move(http.body);
-        return res;
-    }
-    res.message = format_http_error(http.http_status, http.body);
+
+    res.ok = true;
+    res.body = json{{"items", std::move(combined_items)}}.dump();
     return res;
 }
 

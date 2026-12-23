@@ -617,24 +617,46 @@ void test_voices_preview_and_config_pools_expressiveness() {
             res.set_content(R"({"detail":"Unauthorized"})", "application/json");
             return;
         }
+        int offset = 0;
+        if (req.has_param("offset")) {
+            offset = std::stoi(req.get_param_value("offset"));
+        }
+        json all_items = json::array({
+            {
+                {"id", "01a14675-dc30-778a-8d01-b5dead5a522a"},
+                {"slug", "gb_oliver_neutral"},
+                {"name", "Oliver"},
+                {"gender", "male"},
+                {"languages", json::array({"en-GB"})},
+                {"is_custom", false},
+            },
+            {
+                {"id", "custom_atc_pilot_7"},
+                {"name", "My Custom Pilot"},
+                {"gender", "female"},
+                {"languages", json::array({"en-US"})},
+                {"is_custom", true},
+                {"accent", "American"},
+            },
+            {
+                {"id", "01a0f6db-3084-701a-b61c-b6b755947e7f"},
+                {"slug", "gb_jane_neutral"},
+                {"name", "Jane"},
+                {"gender", "female"},
+                {"languages", json::array({"en-GB"})},
+                {"is_custom", false},
+            },
+        });
+        // Simulate server-side page size of 2 to verify multi-page fetching.
+        json page_items = json::array();
+        for (size_t i = static_cast<size_t>(std::max(0, offset));
+             i < all_items.size() && page_items.size() < 2; ++i) {
+            page_items.push_back(all_items[i]);
+        }
         json payload = {
-            {"items", json::array({
-                {
-                    {"id", "gb_oliver_neutral"},
-                    {"name", "Oliver"},
-                    {"gender", "male"},
-                    {"languages", json::array({"en-GB"})},
-                    {"is_custom", false},
-                },
-                {
-                    {"id", "custom_atc_pilot_7"},
-                    {"name", "My Custom Pilot"},
-                    {"gender", "female"},
-                    {"languages", json::array({"en-US"})},
-                    {"is_custom", true},
-                    {"accent", "American"},
-                },
-            })},
+            {"items", std::move(page_items)},
+            {"total", static_cast<int>(all_items.size())},
+            {"page_size", 2},
         };
         res.status = 200;
         res.set_content(payload.dump(), "application/json");
@@ -683,7 +705,7 @@ void test_voices_preview_and_config_pools_expressiveness() {
     cli.set_read_timeout(10, 0);
     httplib::Headers hdr = {{"X-CSRF-Token", server.csrf_token()}};
 
-    // 1. GET /api/voices proxies both preset and custom voices without exposing API key.
+    // 1. GET /api/voices paginates all pages and preserves both id and slug without exposing API key.
     {
         auto r = cli.Get("/api/voices");
         CHECK(r && r->status == 200);
@@ -691,14 +713,18 @@ void test_voices_preview_and_config_pools_expressiveness() {
         auto j = json::parse(r->body);
         CHECK(j["ok"] == true);
         CHECK(j["voices"].is_array());
-        CHECK(j["voices"].size() == 2);
-        CHECK(j["voices"][0]["id"] == "gb_oliver_neutral");
+        CHECK(j["voices"].size() == 3);
+        CHECK(j["voices"][0]["id"] == "01a14675-dc30-778a-8d01-b5dead5a522a");
+        CHECK(j["voices"][0]["slug"] == "gb_oliver_neutral");
         CHECK(j["voices"][0]["type"] == "preset");
         CHECK(j["voices"][0]["gender"] == "male");
         CHECK(j["voices"][1]["id"] == "custom_atc_pilot_7");
+        CHECK(j["voices"][1]["slug"] == "");
         CHECK(j["voices"][1]["type"] == "custom");
         CHECK(j["voices"][1]["gender"] == "female");
         CHECK(j["voices"][1]["accent"] == "American");
+        CHECK(j["voices"][2]["slug"] == "gb_jane_neutral");
+        CHECK(j["voices"][2]["name"] == "Jane");
     }
 
     // 2. POST /api/preview requires CSRF.
@@ -1040,33 +1066,40 @@ void test_ui_layout_and_model_override_preserved() {
     CHECK(root && root->status == 200);
     const std::string &html = root->body;
 
-    // 1. Runtime Storage & Status is immediately after header, before Game Installation.
+    // 1. Header has no subtitle; Runtime Storage & Status is immediately after header, before Game Installation.
     const auto header_end = html.find("</header>");
     const auto runtime_pos = html.find("Runtime Storage &amp; Status");
     const auto game_install_pos = html.find("Game Installation");
     CHECK(header_end != std::string::npos);
+    CHECK(html.find("Zero-Resident Companion App") == std::string::npos);
     CHECK(runtime_pos != std::string::npos);
     CHECK(game_install_pos != std::string::npos);
     CHECK(header_end < runtime_pos && runtime_pos < game_install_pos);
 
-    // 2. Mistral API Key card has no model selector/input, keeps expected buttons.
+    // 2. Mistral API Key card has no model selector/input and no Show/Hide button, keeps expected buttons.
     CHECK(html.find("<h2>Mistral API Key</h2>") != std::string::npos);
     CHECK(html.find("Mistral API Key &amp; Model") == std::string::npos);
     CHECK(html.find("modelSelect") == std::string::npos);
     CHECK(html.find("modelInput") == std::string::npos);
+    CHECK(html.find("toggleKeyBtn") == std::string::npos);
     CHECK(html.find("Save API Key") != std::string::npos);
     CHECK(html.find("Save API &amp; Model") == std::string::npos);
     CHECK(html.find("Test Connection") != std::string::npos);
     CHECK(html.find("Clear Key") != std::string::npos);
 
-    // 3. Cache Management has no Control Synthesis Test block.
+    // 3. Cache Management has no Control Synthesis Test block and no raw JSON key jargon.
     CHECK(html.find("<h2>Cache Management</h2>") != std::string::npos);
     CHECK(html.find("Control Synthesis Test") == std::string::npos);
     CHECK(html.find("testAudio") == std::string::npos);
     CHECK(html.find("runTestSynthBtn") == std::string::npos);
+    CHECK(html.find("Enable audio cache") != std::string::npos);
+    CHECK(html.find("Cache size limit (MB, 0 = unlimited):") != std::string::npos);
+    CHECK(html.find("<code>cache_enabled</code>") == std::string::npos);
+    CHECK(html.find("<code>cache_max_mb</code>") == std::string::npos);
 
-    // 4. Logs summary wraps title in a single flex child with em-dash.
-    CHECK(html.find("<summary><span>Logs &mdash; <code>mistral_voice.log</code></span></summary>") != std::string::npos);
+    // 4. Logs summary shows only "Logs" without log filename.
+    CHECK(html.find("<summary><span>Logs</span></summary>") != std::string::npos);
+    CHECK(html.find("Logs &mdash;") == std::string::npos);
 
     // 5. Footer is completely removed.
     CHECK(html.find("<footer>") == std::string::npos);
@@ -1084,7 +1117,7 @@ void test_ui_layout_and_model_override_preserved() {
     CHECK(html.find("slot_jane") == std::string::npos);
     CHECK(html.find("Voice Mode, Game Slots &amp; Pools") == std::string::npos);
 
-    // 7. Voice pools live inside Mistral Voice Catalog & Pools without manual Voice ID inputs.
+    // 7. Voice Catalog & Pools has no separate chips block, no GUID row, and no manual Voice ID inputs.
     const auto catalog_pos = html.find("<h2>Mistral Voice Catalog &amp; Pools</h2>");
     const auto speech_pos = html.find("<h2>Speech Pacing &amp; Expressiveness</h2>");
     const auto cache_pos = html.find("<h2>Cache Management</h2>");
@@ -1093,10 +1126,13 @@ void test_ui_layout_and_model_override_preserved() {
     CHECK(cache_pos != std::string::npos);
     CHECK(catalog_pos < speech_pos && speech_pos < cache_pos);
 
-    const auto male_chips_pos = html.find("id=\"malePoolChips\"");
-    const auto female_chips_pos = html.find("id=\"femalePoolChips\"");
-    CHECK(male_chips_pos != std::string::npos && male_chips_pos > catalog_pos && male_chips_pos < speech_pos);
-    CHECK(female_chips_pos != std::string::npos && female_chips_pos > catalog_pos && female_chips_pos < speech_pos);
+    CHECK(html.find("id=\"poolSummary\"") != std::string::npos);
+    CHECK(html.find("id=\"unavailableBar\"") != std::string::npos);
+    CHECK(html.find("placeholder=\"Search voices...\"") != std::string::npos);
+    CHECK(html.find("malePoolChips") == std::string::npos);
+    CHECK(html.find("femalePoolChips") == std::string::npos);
+    CHECK(html.find("poolsToast") == std::string::npos);
+    CHECK(html.find("class=\"voice-id\"") == std::string::npos);
     CHECK(html.find("addMalePoolInput") == std::string::npos);
     CHECK(html.find("addMalePoolBtn") == std::string::npos);
     CHECK(html.find("addFemalePoolInput") == std::string::npos);
@@ -1105,10 +1141,13 @@ void test_ui_layout_and_model_override_preserved() {
     CHECK(html.find("Add voice ID to female pool") == std::string::npos);
     CHECK(html.find("Refresh Voices") != std::string::npos);
 
-    // 8. Speech Pacing & Expressiveness has no clean_pocket_text checkbox, keeps speech controls and Save Speech Settings.
+    // 8. Speech Pacing & Expressiveness has no clean_pocket_text checkbox and uses user-friendly labels.
     CHECK(html.find("cleanPocketTextChk") == std::string::npos);
     CHECK(html.find("id=\"insertPausesChk\"") != std::string::npos);
     CHECK(html.find("id=\"emergencyHeuristicsChk\"") != std::string::npos);
+    CHECK(html.find("<code>emergency_heuristics</code>") == std::string::npos);
+    CHECK(html.find("<code>[pause]</code>") == std::string::npos);
+    CHECK(html.find("hot-reload ready") == std::string::npos);
     CHECK(html.find("id=\"paceSelect\"") != std::string::npos);
     CHECK(html.find("id=\"exprEnabledChk\"") != std::string::npos);
     CHECK(html.find("id=\"exprRange\"") != std::string::npos);
