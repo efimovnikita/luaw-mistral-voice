@@ -18,6 +18,8 @@ add_library(luaw_core STATIC
     src/core/text_pipeline.cpp
     src/core/disk_cache.cpp
     src/core/tts_transport.cpp
+    src/core/steam_locator.cpp
+    src/core/dll_inspector.cpp
     src/dll/pocket_voice.cpp
 )
 
@@ -29,6 +31,8 @@ target_include_directories(luaw_core PUBLIC
 target_link_libraries(luaw_core PUBLIC
     winhttp
     advapi32
+    version
+    bcrypt
 )
 
 if(MSVC)
@@ -59,6 +63,67 @@ if(MINGW)
     target_link_options(luaw_voice PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# Companion App HTTP library (reusable in unit/integration tests)
+add_library(luaw_companion_lib STATIC
+    src/companion/api_routes.cpp
+)
+
+target_link_libraries(luaw_companion_lib PUBLIC
+    luaw_core
+    ws2_32
+)
+
+target_compile_definitions(luaw_companion_lib PUBLIC
+    _WIN32_WINNT=0x0A00
+)
+
+# Suppress benign warnings from vendored third_party/httplib.h
+if(MSVC)
+    target_compile_options(luaw_companion_lib PRIVATE /external:I ${CMAKE_CURRENT_SOURCE_DIR}/third_party /external:W0)
+endif()
+
+# Embed web_assets/index.html into a generated header (byte array, avoids MSVC C2026 limit)
+set(EMBEDDED_INDEX_HPP "${CMAKE_CURRENT_BINARY_DIR}/embedded_index.hpp")
+add_custom_command(
+    OUTPUT "${EMBEDDED_INDEX_HPP}"
+    COMMAND ${CMAKE_COMMAND}
+        -DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/companion/web_assets/index.html
+        -DOUTPUT_FILE=${EMBEDDED_INDEX_HPP}
+        -DSYMBOL_NAME=kEmbeddedIndexHtml
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_html.cmake
+    DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/companion/web_assets/index.html
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_html.cmake
+    COMMENT "Embedding Companion App web UI"
+)
+
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/companion/companion.rc.in
+    ${CMAKE_CURRENT_BINARY_DIR}/companion.rc
+    @ONLY
+)
+
+add_executable(luaw-mistral-voice WIN32
+    src/companion/main.cpp
+    ${EMBEDDED_INDEX_HPP}
+    ${CMAKE_CURRENT_BINARY_DIR}/companion.rc
+)
+
+target_include_directories(luaw-mistral-voice PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+target_link_libraries(luaw-mistral-voice PRIVATE
+    luaw_companion_lib
+    shell32
+)
+
+if(MSVC)
+    target_link_options(luaw-mistral-voice PRIVATE /MANIFEST:NO)
+elseif(MINGW)
+    target_link_options(luaw-mistral-voice PRIVATE -static -static-libgcc -static-libstdc++ -municode)
+endif()
+
 if(BUILD_TESTING)
     add_executable(test_pocket_voice
         tests/test_pocket_voice.cpp
@@ -68,4 +133,46 @@ if(BUILD_TESTING)
         target_link_options(test_pocket_voice PRIVATE -static -static-libgcc -static-libstdc++)
     endif()
     add_test(NAME test_pocket_voice COMMAND test_pocket_voice)
+
+    # Tiny dummy DLLs with real Win32 VERSIONINFO resources for DLL inspector tests
+    add_library(fixture_original_v1 SHARED
+        tests/fixtures/dummy_dll.cpp
+        tests/fixtures/original_v1.rc
+    )
+    add_library(fixture_original_v2 SHARED
+        tests/fixtures/dummy_dll.cpp
+        tests/fixtures/original_v2.rc
+    )
+    add_library(fixture_mod_v200 SHARED
+        tests/fixtures/dummy_dll.cpp
+        tests/fixtures/mod_v200.rc
+    )
+    add_library(fixture_mod_v210 SHARED
+        tests/fixtures/dummy_dll.cpp
+        tests/fixtures/mod_v210.rc
+    )
+
+    add_executable(test_companion
+        tests/test_companion.cpp
+    )
+    target_link_libraries(test_companion PRIVATE luaw_companion_lib)
+    if(MSVC)
+        target_compile_options(test_companion PRIVATE /external:I ${CMAKE_CURRENT_SOURCE_DIR}/third_party /external:W0)
+    endif()
+    if(MINGW)
+        target_link_options(test_companion PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+    target_compile_definitions(test_companion PRIVATE
+        FIXTURE_ORIGINAL_V1="$<TARGET_FILE:fixture_original_v1>"
+        FIXTURE_ORIGINAL_V2="$<TARGET_FILE:fixture_original_v2>"
+        FIXTURE_MOD_V200="$<TARGET_FILE:fixture_mod_v200>"
+        FIXTURE_MOD_V210="$<TARGET_FILE:fixture_mod_v210>"
+    )
+    add_dependencies(test_companion
+        fixture_original_v1
+        fixture_original_v2
+        fixture_mod_v200
+        fixture_mod_v210
+    )
+    add_test(NAME test_companion COMMAND test_companion)
 endif()

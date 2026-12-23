@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!--CSRF_TOKEN_META-->
+  <title>LUAW Mistral Voice</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --card: #161d27;
+      --border: #263140;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 32px auto;
+      padding: 0 20px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+    h1 {
+      font-size: 1.35rem;
+      margin: 0;
+      font-weight: 600;
+    }
+    .subtitle {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      font-size: 1rem;
+      margin: 0 0 12px;
+      color: var(--text);
+    }
+    .row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    input[type="text"] {
+      flex: 1;
+      min-width: 260px;
+      padding: 8px 10px;
+      background: #0d1218;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-family: Consolas, monospace;
+      font-size: 0.85rem;
+    }
+    button {
+      padding: 8px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #202a38;
+      color: var(--text);
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #2a3749; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.danger {
+      border-color: #6b2929;
+      color: #fca5a5;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+    }
+    .badge.ok { color: #86efac; border-color: #166534; background: #052e16; }
+    .badge.warn { color: #fcd34d; border-color: #92400e; background: #451a03; }
+    .badge.err { color: #fca5a5; border-color: #991b1b; background: #450a0a; }
+    .badge.neutral { color: #cbd5e1; border-color: var(--border); background: #1e293b; }
+    .meta {
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 6px 12px;
+      font-size: 0.88rem;
+      margin-top: 10px;
+    }
+    .meta dt { color: var(--muted); }
+    .meta dd { margin: 0; font-family: Consolas, monospace; word-break: break-all; }
+    .toast {
+      margin-top: 12px;
+      font-size: 0.88rem;
+      min-height: 1.2em;
+      color: var(--muted);
+    }
+    .toast.ok { color: #86efac; }
+    .toast.err { color: #fca5a5; }
+    footer {
+      font-size: 0.8rem;
+      color: var(--muted);
+      text-align: center;
+      margin-top: 18px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>LUAW Mistral Voice</h1>
+        <div class="subtitle">Zero-Resident Companion App &mdash; exits automatically after closing this tab</div>
+      </div>
+      <button id="exitBtn" class="danger">Exit</button>
+    </header>
+
+    <section class="card">
+      <h2>Game Installation</h2>
+      <div class="row">
+        <input id="gameDirInput" type="text" placeholder="Path to Line Up and Wait folder">
+        <button id="saveDirBtn">Set Folder</button>
+      </div>
+      <dl class="meta">
+        <dt>Source</dt><dd id="dirSource">&mdash;</dd>
+        <dt>DLL Status</dt><dd><span id="statusBadge" class="badge neutral">Loading...</span></dd>
+        <dt>Payload DLL</dt><dd id="payloadInfo">&mdash;</dd>
+        <dt>Backup (.bak)</dt><dd id="backupInfo">&mdash;</dd>
+      </dl>
+      <div class="row" style="margin-top: 14px;">
+        <button id="installBtn" class="primary">Install / Re-apply</button>
+        <button id="restoreBtn">Restore Original (.bak)</button>
+        <button id="refreshBtn">Refresh</button>
+      </div>
+      <div id="toast" class="toast"></div>
+    </section>
+
+    <section class="card">
+      <h2>Runtime Storage &amp; Status</h2>
+      <dl class="meta">
+        <dt>Config Mode</dt><dd id="configMode">&mdash;</dd>
+        <dt>Config Path</dt><dd id="configPath">&mdash;</dd>
+        <dt>API Key</dt><dd id="apiKeyStatus">&mdash;</dd>
+        <dt>Cache</dt><dd id="cacheInfo">&mdash;</dd>
+      </dl>
+    </section>
+
+    <footer>
+      Localhost only (127.0.0.1). No background tray icon or game wrapper is installed.
+    </footer>
+  </div>
+
+  <script>
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+    const $ = (id) => document.getElementById(id);
+
+    function setToast(msg, kind = '') {
+      const el = $('toast');
+      el.textContent = msg || '';
+      el.className = 'toast' + (kind ? ' ' + kind : '');
+    }
+
+    function badgeClass(status) {
+      if (status === 'mistral_voice_active') return 'badge ok';
+      if (status === 'update_available' || status === 'overwritten_by_steam') return 'badge warn';
+      if (status === 'game_dir_not_found' || status === 'dll_missing') return 'badge err';
+      return 'badge neutral';
+    }
+
+    function renderStatus(data) {
+      if (!data) return;
+      if (document.activeElement !== $('gameDirInput')) {
+        $('gameDirInput').value = data.game_dir || '';
+      }
+      $('dirSource').textContent = data.game_dir_source || 'none';
+      const badge = $('statusBadge');
+      badge.textContent = data.dll_status_label || data.dll_status || 'Unknown';
+      badge.className = badgeClass(data.dll_status);
+      $('payloadInfo').textContent = data.payload_available
+        ? ('Available' + (data.payload_version ? ' (v' + data.payload_version + ')' : ''))
+        : 'Not found in payload/';
+      $('backupInfo').textContent = data.backup_exists ? 'Present' : 'Not created yet';
+
+      const isMod = data.dll_status === 'mistral_voice_active';
+      const isSteamOverwritten = data.dll_status === 'overwritten_by_steam';
+      const isUpdate = data.dll_status === 'update_available';
+      $('installBtn').textContent = (isSteamOverwritten || isUpdate || isMod)
+        ? 'Re-apply Mod'
+        : 'Install / Enable';
+      $('installBtn').disabled = !data.payload_available || !data.game_dir;
+      $('restoreBtn').disabled = !data.backup_exists || !data.game_dir;
+
+      if ('portable_mode' in data) {
+        $('configMode').textContent = data.portable_mode ? 'Portable Mode (game folder)' : 'AppData (default)';
+      }
+      if ('config_path' in data) {
+        $('configPath').textContent = data.config_path || '—';
+      }
+      if ('api_key_present' in data) {
+        $('apiKeyStatus').textContent = data.api_key_present ? 'Configured' : 'Not set';
+      }
+      if ('cache_files' in data) {
+        const mb = ((data.cache_bytes || 0) / (1024 * 1024)).toFixed(2);
+        $('cacheInfo').textContent = `${data.cache_files} files (${mb} MB / ${data.cache_max_mb ?? 100} MB)`;
+      }
+    }
+
+    async function apiGet(url) {
+      const res = await fetch(url, { cache: 'no-store' });
+      return res.json();
+    }
+
+    async function apiPost(url, body = {}) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+        },
+        body: JSON.stringify(body),
+      });
+      return { ok: res.ok, data: await res.json() };
+    }
+
+    async function refresh() {
+      try {
+        const data = await apiGet('/api/status');
+        renderStatus(data);
+      } catch (e) {
+        setToast('Failed to contact Companion App.', 'err');
+      }
+    }
+
+    $('saveDirBtn').addEventListener('click', async () => {
+      const dir = $('gameDirInput').value.trim();
+      const { ok, data } = await apiPost('/api/game-dir', { game_dir: dir });
+      if (ok) {
+        renderStatus(data);
+        setToast('Game directory updated.', 'ok');
+      } else {
+        setToast(data.error || 'Failed to update game directory.', 'err');
+      }
+    });
+
+    $('installBtn').addEventListener('click', async () => {
+      const { ok, data } = await apiPost('/api/install');
+      renderStatus(data);
+      setToast(data.message || (ok ? 'Installed.' : 'Install failed.'), ok ? 'ok' : 'err');
+      refresh();
+    });
+
+    $('restoreBtn').addEventListener('click', async () => {
+      const { ok, data } = await apiPost('/api/restore');
+      renderStatus(data);
+      setToast(data.message || (ok ? 'Restored.' : 'Restore failed.'), ok ? 'ok' : 'err');
+      refresh();
+    });
+
+    $('refreshBtn').addEventListener('click', () => {
+      setToast('');
+      refresh();
+    });
+
+    $('exitBtn').addEventListener('click', async () => {
+      try {
+        await apiPost('/api/shutdown');
+      } catch (_) {}
+      document.body.innerHTML = '<div class="wrap"><div class="card"><h2>Companion App stopped</h2><p class="subtitle">You can safely close this browser tab.</p></div></div>';
+    });
+
+    // Keep SSE connection alive so the server auto-exits shortly after the tab closes.
+    const events = new EventSource('/api/events');
+    events.onerror = () => {};
+
+    refresh();
+  </script>
+</body>
+</html>
