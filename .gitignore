@@ -1,4 +1,5 @@
 build/
+build-*/
 voice_check/
 voice_samples/
 mistral_voice_cache/
