@@ -825,6 +825,26 @@ void test_voices_preview_and_config_pools_expressiveness() {
         CHECK(req_j["input"].get<std::string>().find("[pace=fast]") != std::string::npos);
     }
 
+    // 9b. /api/preview honors unsaved model and speech overrides from the Test button.
+    {
+        json body = {
+            {"model", "voxtral-custom-test-model"},
+            {"voice_id", "gb_oliver_neutral"},
+            {"text", "United 412, radio check."},
+            {"speech", {
+                {"pace", "slow"},
+                {"expressiveness", 1.8},
+            }},
+        };
+        auto r = cli.Post("/api/preview", hdr, body.dump(), "application/json");
+        CHECK(r && r->status == 200);
+        std::lock_guard<std::mutex> lk(mock_mu);
+        auto req_j = json::parse(last_speech_body);
+        CHECK(req_j["model"] == "voxtral-custom-test-model");
+        CHECK(req_j["input"].get<std::string>().find("[pace=slow]") != std::string::npos);
+        CHECK(req_j["expressiveness"] == 1.8);
+    }
+
     // 10. Reset expressiveness back to null.
     {
         auto r = cli.Post("/api/config", hdr,
@@ -840,6 +860,152 @@ void test_voices_preview_and_config_pools_expressiveness() {
     server.stop();
 }
 
+void test_cache_clear_config_and_logs() {
+    TempDir tmp("cache_logs");
+    const fs::path game_dir = tmp.path / "game";
+    fs::create_directories(game_dir);
+
+    std::string fake_cred = "sk-secret-active-key-987654";
+    std::string fake_env_key = "customNonSkShadowedSecret42";
+    luaw::CompanionOptions opts;
+    opts.game_dir = game_dir;
+    opts.storage_env = make_isolated_env(tmp);
+    opts.disable_auto_detect = true;
+    opts.auto_exit_timeout = std::chrono::seconds(30);
+    opts.api_key_sources.read_credential = [&fake_cred]() { return fake_cred; };
+    opts.api_key_sources.read_process_env = [&fake_env_key]() { return fake_env_key; };
+    opts.api_key_sources.read_hkcu_env = []() { return std::string(); };
+    opts.write_credential = [&fake_cred](const std::string &k) { fake_cred = k; return true; };
+    opts.delete_credential = [&fake_cred]() { fake_cred.clear(); return true; };
+
+    const luaw::StoragePaths paths = luaw::resolve_storage_paths(game_dir, opts.storage_env);
+    fs::create_directories(paths.default_cache_dir);
+    fs::create_directories(paths.log_dir);
+
+    auto write_file = [](const fs::path &p, const std::string &data) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out << data;
+    };
+
+    // Seed cache with two .pcm files and one non-.pcm file.
+    write_file(paths.default_cache_dir / "a.pcm", std::string(120, 'A'));
+    write_file(paths.default_cache_dir / "b.pcm", std::string(280, 'B'));
+    write_file(paths.default_cache_dir / "keep.txt", "do not delete");
+
+    luaw::CompanionServer server(opts);
+    CHECK(server.start());
+
+    httplib::Client cli("127.0.0.1", server.port());
+    cli.set_read_timeout(10, 0);
+    httplib::Headers hdr = {{"X-CSRF-Token", server.csrf_token()}};
+
+    // 1. GET /api/status reports cache path, file count, bytes, max MB, and enabled flag.
+    {
+        auto r = cli.Get("/api/status");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["cache_files"] == 2);
+        CHECK(j["cache_bytes"] == 400);
+        CHECK(j["cache_max_mb"] == 100);
+        CHECK(j["cache_enabled"] == true);
+        CHECK(!j["cache_dir"].get<std::string>().empty());
+    }
+
+    // 2. POST /api/config updates cache_enabled & cache_max_mb and rejects invalid values.
+    {
+        auto bad1 = cli.Post("/api/config", hdr, json{{"cache_enabled", "yes"}}.dump(), "application/json");
+        CHECK(bad1 && bad1->status == 400);
+        auto bad2 = cli.Post("/api/config", hdr, json{{"cache_max_mb", -5}}.dump(), "application/json");
+        CHECK(bad2 && bad2->status == 400);
+        auto bad3 = cli.Post("/api/config", hdr, json{{"cache_max_mb", "100"}}.dump(), "application/json");
+        CHECK(bad3 && bad3->status == 400);
+
+        auto ok = cli.Post("/api/config", hdr,
+                           json{{"cache_enabled", false}, {"cache_max_mb", 250}}.dump(),
+                           "application/json");
+        CHECK(ok && ok->status == 200);
+        auto j = json::parse(ok->body);
+        CHECK(j["cache_enabled"] == false);
+        CHECK(j["cache_max_mb"] == 250);
+
+        auto st = cli.Get("/api/status");
+        CHECK(st && st->status == 200);
+        auto sj = json::parse(st->body);
+        CHECK(sj["cache_enabled"] == false);
+        CHECK(sj["cache_max_mb"] == 250);
+    }
+
+    // 3. POST /api/cache/clear requires CSRF.
+    {
+        auto r = cli.Post("/api/cache/clear", "{}", "application/json");
+        CHECK(r && r->status == 403);
+        CHECK(fs::exists(paths.default_cache_dir / "a.pcm"));
+    }
+
+    // 4. POST /api/cache/clear removes .pcm files, keeps non-.pcm files, and returns updated stats.
+    {
+        auto r = cli.Post("/api/cache/clear", hdr, "{}", "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["files_removed"] == 2);
+        CHECK(j["bytes_removed"] == 400);
+        CHECK(j["cache_files"] == 0);
+        CHECK(j["cache_bytes"] == 0);
+        CHECK(!fs::exists(paths.default_cache_dir / "a.pcm"));
+        CHECK(!fs::exists(paths.default_cache_dir / "b.pcm"));
+        CHECK(fs::exists(paths.default_cache_dir / "keep.txt"));
+    }
+
+    // 5. GET /api/logs when file does not exist returns empty cleanly.
+    const fs::path log_file = paths.log_dir / "mistral_voice.log";
+    {
+        std::error_code ec;
+        fs::remove(log_file, ec);
+        auto r = cli.Get("/api/logs");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["exists"] == false);
+        CHECK(j["lines"].is_array());
+        CHECK(j["lines"].empty());
+    }
+
+    // 6. GET /api/logs?lines=4 returns only last 4 lines and redacts all secrets.
+    {
+        write_file(log_file,
+                   "line 1 old entry\n"
+                   "line 2 old entry\n"
+                   "line 3 key=" + fake_cred + " shadowed=" + fake_env_key + "\n"
+                   "line 4 Authorization: Bearer sk-another-secret-token-1111\n"
+                   "line 5 payload={\"api_key\": \"sk-json-secret-2222\"}\n"
+                   "line 6 env MISTRAL_API_KEY=sk-env-secret-3333 ok\n");
+
+        auto r = cli.Get("/api/logs?lines=4");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["exists"] == true);
+        CHECK(j["total_lines"] == 6);
+        CHECK(j["returned_lines"] == 4);
+        CHECK(j["lines"].size() == 4);
+
+        const std::string text = j["text"].get<std::string>();
+        CHECK(text.find("line 1") == std::string::npos);
+        CHECK(text.find("line 2") == std::string::npos);
+        CHECK(text.find("line 3") != std::string::npos);
+        CHECK(text.find("line 6") != std::string::npos);
+        CHECK(text.find(fake_cred) == std::string::npos);
+        CHECK(text.find(fake_env_key) == std::string::npos);
+        CHECK(text.find("sk-another-secret-token-1111") == std::string::npos);
+        CHECK(text.find("sk-json-secret-2222") == std::string::npos);
+        CHECK(text.find("sk-env-secret-3333") == std::string::npos);
+        CHECK(text.find("REDACTED") != std::string::npos);
+    }
+
+    server.stop();
+}
+
 } // namespace
 
 int main() {
@@ -851,6 +1017,7 @@ int main() {
     test_config_api_key_credential_manager_and_model();
     test_connection_endpoint_with_mock_mistral();
     test_voices_preview_and_config_pools_expressiveness();
+    test_cache_clear_config_and_logs();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

@@ -16,8 +16,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <fstream>
 #include <random>
+#include <regex>
 
 namespace luaw {
 
@@ -50,30 +52,91 @@ std::string inject_csrf_meta(const std::string &html, const std::string &token) 
     return meta + "\n" + html;
 }
 
+constexpr int64_t kMaxCacheMb = 1024 * 1024;
+
 struct CacheStats {
     size_t files = 0;
     uint64_t bytes = 0;
 };
 
-CacheStats compute_cache_stats(const fs::path &cache_dir) {
-    CacheStats stats;
+std::vector<std::pair<fs::path, uint64_t>> list_pcm_files(const fs::path &cache_dir) {
+    std::vector<std::pair<fs::path, uint64_t>> files;
     std::error_code ec;
     if (cache_dir.empty() || !fs::exists(cache_dir, ec) || !fs::is_directory(cache_dir, ec)) {
-        return stats;
+        return files;
     }
     for (const auto &entry : fs::directory_iterator(cache_dir, ec)) {
         if (ec) break;
         std::error_code entry_ec;
         if (!entry.is_regular_file(entry_ec) || entry_ec) continue;
         if (entry.path().extension() == ".pcm") {
-            ++stats.files;
+            uint64_t file_bytes = 0;
             auto sz = entry.file_size(entry_ec);
             if (!entry_ec) {
-                stats.bytes += static_cast<uint64_t>(sz);
+                file_bytes = static_cast<uint64_t>(sz);
             }
+            files.emplace_back(entry.path(), file_bytes);
         }
     }
+    return files;
+}
+
+CacheStats compute_cache_stats(const fs::path &cache_dir) {
+    CacheStats stats;
+    for (const auto &[path, file_bytes] : list_pcm_files(cache_dir)) {
+        (void)path;
+        ++stats.files;
+        stats.bytes += file_bytes;
+    }
     return stats;
+}
+
+struct CacheClearResult {
+    size_t files_removed = 0;
+    uint64_t bytes_removed = 0;
+};
+
+CacheClearResult clear_pcm_cache(const fs::path &cache_dir) {
+    CacheClearResult result;
+    for (const auto &[file_path, file_bytes] : list_pcm_files(cache_dir)) {
+        std::error_code rm_ec;
+        if (fs::remove(file_path, rm_ec) && !rm_ec) {
+            ++result.files_removed;
+            result.bytes_removed += file_bytes;
+        }
+    }
+    return result;
+}
+
+void replace_all_inplace(std::string &s, const std::string &needle, const std::string &replacement) {
+    if (needle.empty()) return;
+    size_t pos = 0;
+    while ((pos = s.find(needle, pos)) != std::string::npos) {
+        s.replace(pos, needle.size(), replacement);
+        pos += replacement.size();
+    }
+}
+
+std::string redact_log_secrets(std::string line, const std::vector<std::string> &known_keys) {
+    for (const auto &key : known_keys) {
+        if (!key.empty()) {
+            replace_all_inplace(line, key, "[REDACTED]");
+        }
+    }
+    static const std::regex kBearerRe(
+        R"((Bearer\s+)[^\s"',;\}]+)", std::regex_constants::icase);
+    static const std::regex kJsonKeyRe(
+        R"(("api_key"\s*:\s*")[^"]*("))", std::regex_constants::icase);
+    static const std::regex kEnvKeyRe(
+        R"(((?:MISTRAL_API_KEY|api_key)\s*=\s*)[^\s"',;\}]+)", std::regex_constants::icase);
+    static const std::regex kTokenRe(
+        R"(\bsk-[A-Za-z0-9_-]{8,}\b)");
+
+    line = std::regex_replace(line, kBearerRe, "$1[REDACTED]");
+    line = std::regex_replace(line, kJsonKeyRe, "$1[REDACTED]$2");
+    line = std::regex_replace(line, kEnvKeyRe, "$1[REDACTED]");
+    line = std::regex_replace(line, kTokenRe, "[REDACTED]");
+    return line;
 }
 
 json inspection_to_json(const DllInspectionResult &ins) {
@@ -450,6 +513,7 @@ std::string CompanionServer::build_status_json() const {
     out["cache_files"] = cstats.files;
     out["cache_bytes"] = cstats.bytes;
     out["cache_max_mb"] = cfg.cache_max_mb;
+    out["cache_enabled"] = cfg.cache_enabled;
     return out.dump();
 }
 
@@ -582,6 +646,27 @@ void CompanionServer::setup_routes() {
                     return;
                 }
                 cfg.clean_pocket_text = it->get<bool>();
+            }
+
+            if (auto it = body.find("cache_enabled"); it != body.end()) {
+                if (!it->is_boolean()) {
+                    send_json_error(res, 400, "'cache_enabled' must be a boolean.");
+                    return;
+                }
+                cfg.cache_enabled = it->get<bool>();
+            }
+
+            if (auto it = body.find("cache_max_mb"); it != body.end()) {
+                if (!it->is_number_integer() || it->is_boolean()) {
+                    send_json_error(res, 400, "'cache_max_mb' must be a non-negative integer.");
+                    return;
+                }
+                const int64_t val = it->get<int64_t>();
+                if (val < 0 || val > kMaxCacheMb) {
+                    send_json_error(res, 400, "'cache_max_mb' must be between 0 and 1048576.");
+                    return;
+                }
+                cfg.cache_max_mb = static_cast<int>(val);
             }
 
             if (auto sit = body.find("speech"); sit != body.end()) {
@@ -878,7 +963,62 @@ void CompanionServer::setup_routes() {
                 return;
             }
 
-            std::optional<double> expr = cfg.speech.expressiveness;
+            std::string model = cfg.model;
+            if (auto it = body.find("model"); it != body.end()) {
+                if (!it->is_string()) {
+                    send_json_error(res, 400, "'model' must be a string.");
+                    return;
+                }
+                std::string m = trim_copy(it->get<std::string>());
+                if (!m.empty()) model = std::move(m);
+            }
+
+            bool clean_pocket_text = cfg.clean_pocket_text;
+            if (auto it = body.find("clean_pocket_text"); it != body.end()) {
+                if (!it->is_boolean()) {
+                    send_json_error(res, 400, "'clean_pocket_text' must be a boolean.");
+                    return;
+                }
+                clean_pocket_text = it->get<bool>();
+            }
+
+            SpeechConfig speech = cfg.speech;
+            if (auto sit = body.find("speech"); sit != body.end()) {
+                if (!sit->is_object()) {
+                    send_json_error(res, 400, "'speech' must be an object.");
+                    return;
+                }
+                if (auto it = sit->find("pace"); it != sit->end()) {
+                    if (!it->is_string() || !is_valid_pace(trim_copy(it->get<std::string>()))) {
+                        send_json_error(res, 400, "Invalid 'speech.pace' (expected 'normal', 'fast', or 'slow').");
+                        return;
+                    }
+                    speech.pace = trim_copy(it->get<std::string>());
+                }
+                if (auto it = sit->find("insert_pauses"); it != sit->end()) {
+                    if (!it->is_boolean()) {
+                        send_json_error(res, 400, "'speech.insert_pauses' must be a boolean.");
+                        return;
+                    }
+                    speech.insert_pauses = it->get<bool>();
+                }
+                if (auto it = sit->find("emergency_heuristics"); it != sit->end()) {
+                    if (!it->is_boolean()) {
+                        send_json_error(res, 400, "'speech.emergency_heuristics' must be a boolean.");
+                        return;
+                    }
+                    speech.emergency_heuristics = it->get<bool>();
+                }
+                if (auto it = sit->find("expressiveness"); it != sit->end()) {
+                    std::string err;
+                    if (!parse_expressiveness_json(*it, speech.expressiveness, err)) {
+                        send_json_error(res, 400, err);
+                        return;
+                    }
+                }
+            }
+
+            std::optional<double> expr = speech.expressiveness;
             if (auto it = body.find("expressiveness"); it != body.end()) {
                 std::string err;
                 if (!parse_expressiveness_json(*it, expr, err)) {
@@ -889,9 +1029,9 @@ void CompanionServer::setup_routes() {
 
             TtsRequest tts_req;
             tts_req.api_key = api_key;
-            tts_req.model = cfg.model;
+            tts_req.model = model;
             tts_req.voice_id = voice_id;
-            tts_req.text = apply_text_pipeline(text, cfg.clean_pocket_text, cfg.speech);
+            tts_req.text = apply_text_pipeline(text, clean_pocket_text, speech);
             tts_req.expressiveness = expr;
 
             const MistralPreviewResult result = synthesize_mistral_wav(tts_req, options_.mistral_endpoint);
@@ -914,6 +1054,125 @@ void CompanionServer::setup_routes() {
         } catch (const std::exception &e) {
             send_json_error(res, 400, e.what());
         }
+    });
+
+    server_->Post("/api/cache/clear", [this](const httplib::Request &req, httplib::Response &res) {
+        record_activity();
+        if (!require_csrf(req, res)) return;
+        res.set_header("Cache-Control", "no-store");
+
+        std::string source;
+        const fs::path gd = current_game_dir(source);
+        const StoragePaths paths = resolve_storage_paths(gd, options_.storage_env);
+
+        MistralConfig cfg;
+        std::error_code ec;
+        if (fs::exists(paths.config_path, ec)) {
+            cfg.load_from_file(paths.config_path, paths.log_dir, options_.api_key_sources);
+        }
+        const fs::path cache_dir = cfg.resolve_cache_path(paths);
+        const CacheClearResult cleared = clear_pcm_cache(cache_dir);
+        const CacheStats remaining = compute_cache_stats(cache_dir);
+
+        res.status = 200;
+        res.set_content(json{
+            {"ok", true},
+            {"files_removed", cleared.files_removed},
+            {"bytes_removed", cleared.bytes_removed},
+            {"cache_dir", cache_dir.u8string()},
+            {"cache_files", remaining.files},
+            {"cache_bytes", remaining.bytes},
+            {"cache_max_mb", cfg.cache_max_mb},
+            {"cache_enabled", cfg.cache_enabled},
+        }.dump(), "application/json; charset=utf-8");
+    });
+
+    server_->Get("/api/logs", [this](const httplib::Request &req, httplib::Response &res) {
+        record_activity();
+        res.set_header("Cache-Control", "no-store");
+
+        int max_lines = 200;
+        if (req.has_param("lines")) {
+            try {
+                const int parsed = std::stoi(req.get_param_value("lines"));
+                max_lines = std::max(1, std::min(parsed, 2000));
+            } catch (...) {
+                max_lines = 200;
+            }
+        }
+
+        std::string source;
+        const fs::path gd = current_game_dir(source);
+        const StoragePaths paths = resolve_storage_paths(gd, options_.storage_env);
+        const fs::path log_path = paths.log_dir / L"mistral_voice.log";
+
+        const std::string raw_json_key = read_raw_json_api_key(paths.config_path);
+        std::vector<std::string> known_keys;
+        auto add_known_key = [&known_keys](const std::string &k) {
+            std::string trimmed = trim_copy(k);
+            if (!trimmed.empty() && std::find(known_keys.begin(), known_keys.end(), trimmed) == known_keys.end()) {
+                known_keys.push_back(std::move(trimmed));
+            }
+        };
+        add_known_key(raw_json_key);
+        if (options_.api_key_sources.read_credential) add_known_key(options_.api_key_sources.read_credential());
+        if (options_.api_key_sources.read_process_env) add_known_key(options_.api_key_sources.read_process_env());
+        if (options_.api_key_sources.read_hkcu_env) add_known_key(options_.api_key_sources.read_hkcu_env());
+
+        std::error_code ec;
+        if (!fs::exists(log_path, ec) || !fs::is_regular_file(log_path, ec)) {
+            res.status = 200;
+            res.set_content(json{
+                {"ok", true},
+                {"exists", false},
+                {"log_path", log_path.u8string()},
+                {"total_lines", 0},
+                {"returned_lines", 0},
+                {"lines", json::array()},
+                {"text", ""},
+            }.dump(), "application/json; charset=utf-8");
+            return;
+        }
+
+        std::ifstream in(log_path, std::ios::binary);
+        if (!in) {
+            send_json_error(res, 500, "Failed to read mistral_voice.log.");
+            return;
+        }
+
+        std::deque<std::string> tail_lines;
+        size_t total = 0;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            ++total;
+            tail_lines.push_back(std::move(line));
+            if (tail_lines.size() > static_cast<size_t>(max_lines)) {
+                tail_lines.pop_front();
+            }
+        }
+
+        json redacted_lines = json::array();
+        std::string joined;
+        for (const auto &raw_line : tail_lines) {
+            std::string safe = redact_log_secrets(raw_line, known_keys);
+            if (!joined.empty()) joined.push_back('\n');
+            joined += safe;
+            redacted_lines.push_back(std::move(safe));
+        }
+
+        res.status = 200;
+        res.set_content(json{
+            {"ok", true},
+            {"exists", true},
+            {"log_path", log_path.u8string()},
+            {"total_lines", total},
+            {"returned_lines", redacted_lines.size()},
+            {"lines", std::move(redacted_lines)},
+            {"text", std::move(joined)},
+        }.dump(), "application/json; charset=utf-8");
     });
 
     server_->Post("/api/game-dir", [this](const httplib::Request &req, httplib::Response &res) {

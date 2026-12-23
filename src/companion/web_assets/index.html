@@ -287,14 +287,48 @@
       flex-wrap: wrap;
     }
     .expr-row input[type="range"] { flex: 1; min-width: 140px; }
-    .expr-row input[type="number"] {
-      width: 80px;
+    .expr-row input[type="number"],
+    .inline-number {
+      width: 96px;
       padding: 6px 8px;
       background: #0d1218;
       border: 1px solid var(--border);
       border-radius: 6px;
       color: var(--text);
       font-family: Consolas, monospace;
+      font-size: 0.88rem;
+    }
+    details.log-panel summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 1rem;
+      user-select: none;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    details.log-panel summary::-webkit-details-marker { display: none; }
+    details.log-panel summary::after {
+      content: '▸';
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    details.log-panel[open] summary::after { content: '▾'; }
+    .log-pre {
+      margin: 10px 0 0;
+      padding: 10px 12px;
+      background: #0d1218;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      max-height: 280px;
+      overflow: auto;
+      font-family: Consolas, monospace;
+      font-size: 0.78rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #cbd5e1;
     }
     footer {
       font-size: 0.8rem;
@@ -497,13 +531,60 @@
     </section>
 
     <section class="card">
+      <h2>Cache Management &amp; Quick Synthesis Test</h2>
+      <dl class="meta">
+        <dt>Cache Path</dt><dd id="cacheDirPath">&mdash;</dd>
+        <dt>Files / Size</dt><dd id="cacheInfo">&mdash;</dd>
+      </dl>
+      <div class="row" style="margin-top: 12px;">
+        <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; cursor: pointer;">
+          <input id="cacheEnabledChk" type="checkbox" checked> Enable disk cache (<code>cache_enabled</code>)
+        </label>
+        <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem;">
+          Quota (<code>cache_max_mb</code>, 0 = unlimited):
+          <input id="cacheMaxMbInput" class="inline-number" type="number" min="0" max="1048576" step="1" value="100">
+        </label>
+      </div>
+      <div class="row" style="margin-top: 12px;">
+        <button id="saveCacheBtn" class="primary">Save Cache Settings</button>
+        <button id="clearCacheBtn" class="danger">Clear Cache</button>
+      </div>
+      <div id="cacheToast" class="toast"></div>
+
+      <h2 style="margin-top: 18px;">Control Synthesis Test</h2>
+      <div class="field">
+        <label class="field-label" for="testPhraseInput">Test phrase (uses active model, voice, pace &amp; expressiveness)</label>
+        <div class="row">
+          <input id="testPhraseInput" type="text" value="United 412, radio check, reading you five by five.">
+          <button id="runTestSynthBtn" class="primary">Test</button>
+        </div>
+      </div>
+      <div class="preview-bar">
+        <audio id="testAudio" controls></audio>
+        <span id="testSynthToast" class="toast" style="margin-top: 0;"></span>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>Runtime Storage &amp; Status</h2>
       <dl class="meta">
         <dt>Config Mode</dt><dd id="configMode">&mdash;</dd>
         <dt>Config Path</dt><dd id="configPath">&mdash;</dd>
         <dt>API Key</dt><dd id="apiKeyStatus">&mdash;</dd>
-        <dt>Cache</dt><dd id="cacheInfo">&mdash;</dd>
       </dl>
+    </section>
+
+    <section class="card">
+      <details id="logsPanel" class="log-panel">
+        <summary>Logs (<code>mistral_voice.log</code>)</summary>
+        <div class="row" style="margin-top: 12px;">
+          <button id="refreshLogsBtn" type="button">Refresh Logs</button>
+          <button id="copyLogsBtn" type="button">Copy Log</button>
+          <span id="logsMeta" class="subtitle">&mdash;</span>
+        </div>
+        <div id="logsToast" class="toast"></div>
+        <pre id="logsOutput" class="log-pre">Open this panel to load recent log lines (secrets are redacted automatically).</pre>
+      </details>
     </section>
 
     <footer>
@@ -562,10 +643,16 @@
       if ('api_key_present' in data) {
         $('apiKeyStatus').textContent = data.api_key_present ? 'Configured' : 'Not set';
       }
+      if ('cache_dir' in data) {
+        $('cacheDirPath').textContent = data.cache_dir || '—';
+      }
       if ('cache_files' in data) {
         const mb = ((data.cache_bytes || 0) / (1024 * 1024)).toFixed(2);
-        $('cacheInfo').textContent = `${data.cache_files} files (${mb} MB / ${data.cache_max_mb ?? 100} MB)`;
+        const maxMb = data.cache_max_mb ?? 100;
+        const limitText = maxMb === 0 ? 'Unlimited' : `${maxMb} MB`;
+        $('cacheInfo').textContent = `${data.cache_files} .pcm file(s) (${mb} MB / ${limitText})`;
       }
+      renderCacheControls(data);
     }
 
     async function apiGet(url) {
@@ -605,10 +692,21 @@
     }
 
     const GAME_SLOTS = ['george', 'michael', 'bill_boerst', 'eve', 'mary', 'jane'];
+    const MAX_CACHE_MB = 1048576;
     let loadedVoices = [];
     let malePool = [];
     let femalePool = [];
     let lastPreviewUrl = null;
+    let lastTestAudioUrl = null;
+
+    function renderCacheControls(data) {
+      if ('cache_enabled' in data) {
+        $('cacheEnabledChk').checked = Boolean(data.cache_enabled);
+      }
+      if ('cache_max_mb' in data && document.activeElement !== $('cacheMaxMbInput')) {
+        $('cacheMaxMbInput').value = String(data.cache_max_mb);
+      }
+    }
 
     function setVoiceSettingsToast(msg, kind = '') { setToastById('voiceSettingsToast', msg, kind); }
     function setPreviewToast(msg, kind = '') { setToastById('previewToast', msg, kind); }
@@ -694,17 +792,10 @@
       });
     }
 
-    async function previewVoice(voiceId, btn) {
-      const text = $('previewTextInput').value.trim();
-      const exprEnabled = $('exprEnabledChk').checked;
-      const payload = { voice_id: voiceId, text };
-      if (exprEnabled) {
-        payload.expressiveness = parseFloat($('exprNumber').value);
-      } else {
-        payload.expressiveness = null;
-      }
+    async function synthesizeAndPlay(payload, opts) {
+      const { audioId, toastId, btn, pendingMsg, okMsg, failPrefix } = opts;
       if (btn) btn.disabled = true;
-      setPreviewToast(`Synthesizing preview for ${voiceId}...`, '');
+      setToastById(toastId, pendingMsg, '');
       try {
         const res = await fetch('/api/preview', {
           method: 'POST',
@@ -720,21 +811,44 @@
             const j = await res.json();
             if (j.error) errMsg = j.error;
           } catch (_) {}
-          setPreviewToast(`Preview failed: ${errMsg}`, 'err');
+          setToastById(toastId, `${failPrefix}: ${errMsg}`, 'err');
           return;
         }
         const blob = await res.blob();
-        if (lastPreviewUrl) URL.revokeObjectURL(lastPreviewUrl);
-        lastPreviewUrl = URL.createObjectURL(blob);
-        const audio = $('previewAudio');
-        audio.src = lastPreviewUrl;
-        await audio.play().catch(() => {});
-        setPreviewToast(`Playing ${voiceId}`, 'ok');
+        if (audioId === 'previewAudio') {
+          if (lastPreviewUrl) URL.revokeObjectURL(lastPreviewUrl);
+          lastPreviewUrl = URL.createObjectURL(blob);
+          $(audioId).src = lastPreviewUrl;
+        } else {
+          if (lastTestAudioUrl) URL.revokeObjectURL(lastTestAudioUrl);
+          lastTestAudioUrl = URL.createObjectURL(blob);
+          $(audioId).src = lastTestAudioUrl;
+        }
+        await $(audioId).play().catch(() => {});
+        setToastById(toastId, typeof okMsg === 'function' ? okMsg(blob) : okMsg, 'ok');
       } catch (e) {
-        setPreviewToast('Preview request failed.', 'err');
+        setToastById(toastId, `${failPrefix}.`, 'err');
       } finally {
         if (btn) btn.disabled = false;
       }
+    }
+
+    async function previewVoice(voiceId, btn) {
+      const text = $('previewTextInput').value.trim();
+      const exprEnabled = $('exprEnabledChk').checked;
+      const payload = {
+        voice_id: voiceId,
+        text,
+        expressiveness: exprEnabled ? parseFloat($('exprNumber').value) : null,
+      };
+      await synthesizeAndPlay(payload, {
+        audioId: 'previewAudio',
+        toastId: 'previewToast',
+        btn,
+        pendingMsg: `Synthesizing preview for ${voiceId}...`,
+        okMsg: `Playing ${voiceId}`,
+        failPrefix: 'Preview failed',
+      });
     }
 
     function renderVoicesTable() {
@@ -869,6 +983,7 @@
       }
 
       $('cleanPocketTextChk').checked = cfg.clean_pocket_text !== false;
+      renderCacheControls(cfg);
       if (cfg.speech && typeof cfg.speech === 'object') {
         $('paceSelect').value = cfg.speech.pace || 'normal';
         $('insertPausesChk').checked = Boolean(cfg.speech.insert_pauses);
@@ -1113,6 +1228,141 @@
         setVoiceSettingsToast('Voice & speech settings saved to mistral_voice.json v2 (hot-reload ready).', 'ok');
       } else {
         setVoiceSettingsToast(data.error || 'Failed to save settings.', 'err');
+      }
+    });
+
+    let lastLogsText = '';
+    let logsLoadedOnce = false;
+
+    function pickActiveTestVoice() {
+      for (const slot of GAME_SLOTS) {
+        const inp = $('slot_' + slot);
+        if (inp && inp.value.trim()) return inp.value.trim();
+      }
+      if (malePool.length) return malePool[0];
+      if (femalePool.length) return femalePool[0];
+      return 'gb_oliver_neutral';
+    }
+
+    $('saveCacheBtn').addEventListener('click', async () => {
+      const rawMax = Number($('cacheMaxMbInput').value);
+      if (!Number.isInteger(rawMax) || rawMax < 0 || rawMax > MAX_CACHE_MB) {
+        setToastById('cacheToast', 'Enter a non-negative integer for cache_max_mb (0 = unlimited).', 'err');
+        $('cacheMaxMbInput').focus();
+        return;
+      }
+      const { ok, data } = await apiPost('/api/config', {
+        cache_enabled: $('cacheEnabledChk').checked,
+        cache_max_mb: rawMax,
+      });
+      if (ok) {
+        renderConfig(data);
+        setToastById('cacheToast', 'Cache settings saved.', 'ok');
+        refresh();
+      } else {
+        setToastById('cacheToast', data.error || 'Failed to save cache settings.', 'err');
+      }
+    });
+
+    $('clearCacheBtn').addEventListener('click', async () => {
+      const btn = $('clearCacheBtn');
+      btn.disabled = true;
+      try {
+        const { ok, data } = await apiPost('/api/cache/clear', {});
+        if (ok) {
+          const mb = ((data.bytes_removed || 0) / (1024 * 1024)).toFixed(2);
+          renderStatus(data);
+          setToastById('cacheToast', `Cleared ${data.files_removed || 0} .pcm file(s) (${mb} MB freed).`, 'ok');
+        } else {
+          setToastById('cacheToast', data.error || 'Failed to clear cache.', 'err');
+        }
+      } catch (e) {
+        setToastById('cacheToast', 'Failed to contact Companion App.', 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('runTestSynthBtn').addEventListener('click', async () => {
+      const voiceId = pickActiveTestVoice();
+      const text = $('testPhraseInput').value.trim();
+      const exprRes = readClampedExpressiveness();
+      if (!exprRes.ok) {
+        setToastById('testSynthToast', exprRes.error, 'err');
+        return;
+      }
+      const model = $('modelInput').value.trim() || 'voxtral-mini-tts-3-1';
+      await synthesizeAndPlay({
+        model,
+        voice_id: voiceId,
+        text,
+        clean_pocket_text: $('cleanPocketTextChk').checked,
+        speech: {
+          expressiveness: exprRes.value,
+          pace: $('paceSelect').value,
+          insert_pauses: $('insertPausesChk').checked,
+          emergency_heuristics: $('emergencyHeuristicsChk').checked,
+        },
+      }, {
+        audioId: 'testAudio',
+        toastId: 'testSynthToast',
+        btn: $('runTestSynthBtn'),
+        pendingMsg: `Synthesizing with ${model} / ${voiceId}...`,
+        okMsg: (blob) => `OK — ${model} / ${voiceId} (${(blob.size / 1024).toFixed(1)} KB)`,
+        failPrefix: 'Test failed',
+      });
+    });
+
+    async function loadLogs() {
+      setToastById('logsToast', '', '');
+      try {
+        const data = await apiGet('/api/logs?lines=200');
+        if (!data || !data.ok) {
+          setToastById('logsToast', (data && data.error) || 'Failed to load logs.', 'err');
+          return;
+        }
+        lastLogsText = data.text || '';
+        const meta = data.exists
+          ? `${data.returned_lines} of ${data.total_lines} line(s) · ${data.log_path}`
+          : `Log file not created yet (${data.log_path})`;
+        $('logsMeta').textContent = meta;
+        $('logsOutput').textContent = data.exists
+          ? (lastLogsText || '(Log file is empty)')
+          : 'No mistral_voice.log found yet. Run the game once to generate logs.';
+        logsLoadedOnce = true;
+      } catch (e) {
+        setToastById('logsToast', 'Failed to fetch logs.', 'err');
+      }
+    }
+
+    $('logsPanel').addEventListener('toggle', () => {
+      if ($('logsPanel').open && !logsLoadedOnce) loadLogs();
+    });
+
+    $('refreshLogsBtn').addEventListener('click', loadLogs);
+
+    $('copyLogsBtn').addEventListener('click', async () => {
+      if (!logsLoadedOnce) await loadLogs();
+      if (!lastLogsText) {
+        setToastById('logsToast', 'Nothing to copy yet.', '');
+        return;
+      }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(lastLogsText);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = lastLogsText;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        setToastById('logsToast', 'Redacted log copied to clipboard.', 'ok');
+      } catch (e) {
+        setToastById('logsToast', 'Failed to copy log to clipboard.', 'err');
       }
     });
 
