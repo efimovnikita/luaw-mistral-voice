@@ -3,7 +3,8 @@ cmake_minimum_required(VERSION 3.20)
 # Use static CRT on MSVC so the DLL and tools have zero external runtime dependencies.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(luaw-mistral-voice VERSION 2.0.0 LANGUAGES CXX)
+set(LUAW_VERSION "2.0.0" CACHE STRING "Semantic version (X.Y.Z) embedded into Win32 VERSIONINFO")
+project(luaw-mistral-voice VERSION "${LUAW_VERSION}" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

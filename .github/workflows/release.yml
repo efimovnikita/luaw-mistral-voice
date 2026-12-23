@@ -1,0 +1,161 @@
+name: CI / Release
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $ref = "${{ github.ref }}"
+          if ($ref -match "^refs/tags/v(\d+\.\d+\.\d+)(.*)$") {
+            $semver = $Matches[1]
+            $tag = $ref.Substring("refs/tags/".Length)
+            $isRelease = "true"
+          } else {
+            $semver = "2.0.0"
+            $tag = "v2.0.0-ci"
+            $isRelease = "false"
+          }
+          "semver=$semver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "is_release=$isRelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved version: semver=$semver tag=$tag is_release=$isRelease"
+
+      - name: Configure CMake (MSVC x64)
+        shell: pwsh
+        run: |
+          cmake -S . -B build `
+            -G "Visual Studio 17 2022" -A x64 `
+            -DLUAW_VERSION="${{ steps.version.outputs.semver }}" `
+            -DBUILD_TESTING=ON
+
+      - name: Build Release (no UPX)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Run unit and integration tests (ctest)
+        shell: pwsh
+        run: |
+          ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Verify Win32 VERSIONINFO
+        shell: pwsh
+        run: |
+          $expected = "${{ steps.version.outputs.semver }}.0"
+          $exe = "build/Release/luaw-mistral-voice.exe"
+          $dll = "build/Release/libluawvoice.windows.template_release.x86_64.dll"
+
+          $exeInfo = (Get-Item $exe).VersionInfo
+          $dllInfo = (Get-Item $dll).VersionInfo
+
+          Write-Host "EXE ProductName=$($exeInfo.ProductName) FileVersion=$($exeInfo.FileVersion)"
+          Write-Host "DLL ProductName=$($dllInfo.ProductName) FileVersion=$($dllInfo.FileVersion)"
+
+          if ($exeInfo.FileVersion -ne $expected) {
+            throw "EXE FileVersion mismatch: got '$($exeInfo.FileVersion)', expected '$expected'"
+          }
+          if ($dllInfo.FileVersion -ne $expected) {
+            throw "DLL FileVersion mismatch: got '$($dllInfo.FileVersion)', expected '$expected'"
+          }
+          if ($dllInfo.ProductName -ne "LUAW Mistral Voice") {
+            throw "DLL ProductName mismatch: got '$($dllInfo.ProductName)', expected 'LUAW Mistral Voice'"
+          }
+
+      - name: Package release ZIP and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $stage = "dist/stage"
+          $payload = "$stage/payload"
+          $zipName = "LUAW-Mistral-Voice-$tag-win64.zip"
+          $zipPath = "dist/$zipName"
+
+          Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $payload | Out-Null
+
+          Copy-Item "build/Release/luaw-mistral-voice.exe" "$stage/luaw-mistral-voice.exe"
+          Copy-Item "build/Release/libluawvoice.windows.template_release.x86_64.dll" "$payload/libluawvoice.windows.template_release.x86_64.dll"
+          Copy-Item "packaging/README.txt" "$stage/README.txt"
+
+          # Verify no forbidden game files or secrets leaked into the archive
+          $forbidden = @("Line Up and Wait.exe", "onnxruntime.dll", "steam_api64.dll", "mistral_voice.json", "*.bak", "*.log")
+          $allFiles = Get-ChildItem -Recurse -File $stage
+          foreach ($f in $allFiles) {
+            foreach ($pat in $forbidden) {
+              if ($f.Name -like $pat) {
+                throw "Forbidden file found in release stage: $($f.FullName)"
+              }
+            }
+          }
+
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          # Verify ZIP contents
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath).Path)
+          try {
+            $entries = $archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            Write-Host "ZIP entries:"
+            $entries | ForEach-Object { Write-Host "  $_" }
+            foreach ($req in @("luaw-mistral-voice.exe", "payload/libluawvoice.windows.template_release.x86_64.dll", "README.txt")) {
+              if ($entries -notcontains $req) {
+                throw "Required entry missing from ZIP: $req"
+              }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+
+          $lines = @(
+            "$((Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower())  $zipName"
+            "$((Get-FileHash -Algorithm SHA256 "$stage/luaw-mistral-voice.exe").Hash.ToLower())  luaw-mistral-voice.exe"
+            "$((Get-FileHash -Algorithm SHA256 "$payload/libluawvoice.windows.template_release.x86_64.dll").Hash.ToLower())  payload/libluawvoice.windows.template_release.x86_64.dll"
+          )
+          $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII
+          Get-Content "dist/SHA256SUMS.txt"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LUAW-Mistral-Voice-${{ steps.version.outputs.tag }}-win64
+          path: |
+            dist/LUAW-Mistral-Voice-*.zip
+            dist/SHA256SUMS.txt
+
+  release:
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/LUAW-Mistral-Voice-*.zip
+            dist/SHA256SUMS.txt
