@@ -1072,7 +1072,52 @@ void test_ui_layout_and_model_override_preserved() {
     CHECK(html.find("<footer>") == std::string::npos);
     CHECK(html.find("Localhost only (127.0.0.1)") == std::string::npos);
 
-    // 6. Saving API key without 'model' preserves manual model override in mistral_voice.json.
+    // 6. Voice Assignment Mode and 6 Game Slots are completely removed from UI.
+    CHECK(html.find("Voice Assignment Mode") == std::string::npos);
+    CHECK(html.find("name=\"voiceMode\"") == std::string::npos);
+    CHECK(html.find("6 Game Slots") == std::string::npos);
+    CHECK(html.find("slot_george") == std::string::npos);
+    CHECK(html.find("slot_michael") == std::string::npos);
+    CHECK(html.find("slot_bill_boerst") == std::string::npos);
+    CHECK(html.find("slot_eve") == std::string::npos);
+    CHECK(html.find("slot_mary") == std::string::npos);
+    CHECK(html.find("slot_jane") == std::string::npos);
+    CHECK(html.find("Voice Mode, Game Slots &amp; Pools") == std::string::npos);
+
+    // 7. Voice pools live inside Mistral Voice Catalog & Pools without manual Voice ID inputs.
+    const auto catalog_pos = html.find("<h2>Mistral Voice Catalog &amp; Pools</h2>");
+    const auto speech_pos = html.find("<h2>Speech Pacing &amp; Expressiveness</h2>");
+    const auto cache_pos = html.find("<h2>Cache Management</h2>");
+    CHECK(catalog_pos != std::string::npos);
+    CHECK(speech_pos != std::string::npos);
+    CHECK(cache_pos != std::string::npos);
+    CHECK(catalog_pos < speech_pos && speech_pos < cache_pos);
+
+    const auto male_chips_pos = html.find("id=\"malePoolChips\"");
+    const auto female_chips_pos = html.find("id=\"femalePoolChips\"");
+    CHECK(male_chips_pos != std::string::npos && male_chips_pos > catalog_pos && male_chips_pos < speech_pos);
+    CHECK(female_chips_pos != std::string::npos && female_chips_pos > catalog_pos && female_chips_pos < speech_pos);
+    CHECK(html.find("addMalePoolInput") == std::string::npos);
+    CHECK(html.find("addMalePoolBtn") == std::string::npos);
+    CHECK(html.find("addFemalePoolInput") == std::string::npos);
+    CHECK(html.find("addFemalePoolBtn") == std::string::npos);
+    CHECK(html.find("Add voice ID to male pool") == std::string::npos);
+    CHECK(html.find("Add voice ID to female pool") == std::string::npos);
+    CHECK(html.find("Refresh Voices") != std::string::npos);
+
+    // 8. Speech Pacing & Expressiveness has no clean_pocket_text checkbox, keeps speech controls and Save Speech Settings.
+    CHECK(html.find("cleanPocketTextChk") == std::string::npos);
+    CHECK(html.find("id=\"insertPausesChk\"") != std::string::npos);
+    CHECK(html.find("id=\"emergencyHeuristicsChk\"") != std::string::npos);
+    CHECK(html.find("id=\"paceSelect\"") != std::string::npos);
+    CHECK(html.find("id=\"exprEnabledChk\"") != std::string::npos);
+    CHECK(html.find("id=\"exprRange\"") != std::string::npos);
+    CHECK(html.find("id=\"exprNumber\"") != std::string::npos);
+    CHECK(html.find("Save Speech Settings") != std::string::npos);
+    CHECK(html.find("saveSpeechSettingsBtn") != std::string::npos);
+    CHECK(html.find("saveVoiceSettingsBtn") == std::string::npos);
+
+    // 9. Saving API key without 'model' preserves manual model override in mistral_voice.json.
     const fs::path cfg_path = luaw::resolve_storage_paths(game_dir, opts.storage_env).config_path;
     write_text_file(cfg_path, R"({"schema_version":2,"model":"dev-override-model","api_key":""})");
     {
@@ -1084,6 +1129,22 @@ void test_ui_layout_and_model_override_preserved() {
         CHECK(j["ok"] == true);
         CHECK(j["model"] == "dev-override-model");
         CHECK(fake_cred == "sk-preserve-test-1234");
+    }
+
+    // 10. Updating only voice_pools preserves legacy voice_mode="slots", voices, and clean_pocket_text=true.
+    write_text_file(cfg_path, R"({"schema_version":2,"model":"voxtral-mini-tts-3-1","voice_mode":"slots","clean_pocket_text":true,"voices":{"george":"v_g","michael":"v_m","bill_boerst":"v_b","eve":"v_e","mary":"v_ma","jane":"v_j"},"voice_pools":{"male":["a"],"female":["b"]}})");
+    {
+        auto r = cli.Post("/api/config", hdr,
+                          json{{"voice_pools", {{"male", json::array({"gb_oliver_neutral", "en_paul_neutral"})}, {"female", json::array({"gb_jane_neutral"})}}}}.dump(),
+                          "application/json");
+        CHECK(r && r->status == 200);
+        auto j = json::parse(r->body);
+        CHECK(j["ok"] == true);
+        CHECK(j["voice_mode"] == "slots");
+        CHECK(j["clean_pocket_text"] == true);
+        CHECK(j["voices"]["george"] == "v_g");
+        CHECK(j["voice_pools"]["male"].size() == 2);
+        CHECK(j["voice_pools"]["female"].size() == 1);
     }
 
     server.stop();

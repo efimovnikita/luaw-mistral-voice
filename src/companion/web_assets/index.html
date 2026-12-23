@@ -167,30 +167,23 @@
     }
     .toast.ok { color: #86efac; }
     .toast.err { color: #fca5a5; }
-    .slot-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px 14px;
+    .pools-section {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
     }
-    @media (max-width: 640px) {
-      .slot-grid { grid-template-columns: 1fr; }
-    }
-    .slot-item label {
+    .pools-header {
       display: flex;
       justify-content: space-between;
-      font-size: 0.82rem;
-      color: var(--muted);
-      margin-bottom: 4px;
-    }
-    .slot-item input {
-      width: 100%;
-      min-width: 0;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
     }
     .pool-chips {
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
-      margin: 6px 0 8px;
+      margin: 4px 0 10px;
       min-height: 28px;
     }
     .chip {
@@ -401,10 +394,10 @@
     </section>
 
     <section class="card">
-      <h2>Mistral Voice Catalog &amp; Preview</h2>
+      <h2>Mistral Voice Catalog &amp; Pools</h2>
       <div class="row">
-        <button id="loadVoicesBtn" class="primary">Load Voices</button>
-        <span id="voicesCount" class="subtitle">No voices loaded yet.</span>
+        <button id="loadVoicesBtn" class="primary">Refresh Voices</button>
+        <span id="voicesCount" class="subtitle">Checking API key...</span>
       </div>
       <div class="field" style="margin-top: 12px;">
         <label class="field-label" for="previewTextInput">Preview ATC Phrase</label>
@@ -443,57 +436,31 @@
             </tr>
           </thead>
           <tbody id="voicesTbody">
-            <tr><td colspan="6" class="subtitle" style="text-align: center; padding: 14px;">Click "Load Voices" to fetch your Mistral preset and custom voices.</td></tr>
+            <tr><td colspan="6" class="subtitle" style="text-align: center; padding: 14px;">Voices will load automatically when an API key is configured.</td></tr>
           </tbody>
         </table>
       </div>
-      <datalist id="voiceIdList"></datalist>
+
+      <div class="pools-section">
+        <div class="pools-header">
+          <span class="subtitle">Active Voice Pools (auto-saved on every click)</span>
+          <span id="poolsToast" class="toast" style="margin-top: 0;"></span>
+        </div>
+        <div class="field" style="margin-bottom: 6px;">
+          <span class="field-label">Male Voice Pool</span>
+          <div id="malePoolChips" class="pool-chips"></div>
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <span class="field-label">Female Voice Pool</span>
+          <div id="femalePoolChips" class="pool-chips"></div>
+        </div>
+      </div>
     </section>
 
     <section class="card">
-      <h2>Voice Mode, Game Slots &amp; Pools</h2>
-      <div class="field">
-        <span class="field-label">Voice Assignment Mode</span>
-        <div class="radio-row">
-          <label><input type="radio" name="voiceMode" value="callsign_pool" checked> <code>callsign_pool</code> (Callsign Binding + shuffle bag)</label>
-          <label><input type="radio" name="voiceMode" value="slots"> <code>slots</code> (Classic 6 Game Slots 1:1)</label>
-        </div>
-      </div>
-
-      <div class="field">
-        <span class="field-label">6 Game Slots (<code>voices</code> — also used as fallback)</span>
-        <div class="slot-grid">
-          <div class="slot-item"><label for="slot_george"><span>george</span><span>male</span></label><input id="slot_george" type="text" list="voiceIdList"></div>
-          <div class="slot-item"><label for="slot_michael"><span>michael</span><span>male</span></label><input id="slot_michael" type="text" list="voiceIdList"></div>
-          <div class="slot-item"><label for="slot_bill_boerst"><span>bill_boerst</span><span>male</span></label><input id="slot_bill_boerst" type="text" list="voiceIdList"></div>
-          <div class="slot-item"><label for="slot_eve"><span>eve</span><span>female</span></label><input id="slot_eve" type="text" list="voiceIdList"></div>
-          <div class="slot-item"><label for="slot_mary"><span>mary</span><span>female</span></label><input id="slot_mary" type="text" list="voiceIdList"></div>
-          <div class="slot-item"><label for="slot_jane"><span>jane</span><span>female</span></label><input id="slot_jane" type="text" list="voiceIdList"></div>
-        </div>
-      </div>
-
-      <div class="field">
-        <span class="field-label">Male Voice Pool</span>
-        <div id="malePoolChips" class="pool-chips"></div>
-        <div class="row">
-          <input id="addMalePoolInput" type="text" list="voiceIdList" placeholder="Add voice ID to male pool">
-          <button id="addMalePoolBtn" type="button">Add</button>
-        </div>
-      </div>
-
-      <div class="field">
-        <span class="field-label">Female Voice Pool</span>
-        <div id="femalePoolChips" class="pool-chips"></div>
-        <div class="row">
-          <input id="addFemalePoolInput" type="text" list="voiceIdList" placeholder="Add voice ID to female pool">
-          <button id="addFemalePoolBtn" type="button">Add</button>
-        </div>
-      </div>
-
-      <h2 style="margin-top: 18px;">Speech Pacing &amp; Expressiveness</h2>
+      <h2>Speech Pacing &amp; Expressiveness</h2>
       <div class="field">
         <div class="check-row">
-          <label><input id="cleanPocketTextChk" type="checkbox" checked> Enable <code>clean_pocket_text</code> (rewrite Pocket TTS artifacts)</label>
           <label><input id="insertPausesChk" type="checkbox"> Insert <code>[pause]</code> markers after callsigns / separators</label>
           <label><input id="emergencyHeuristicsChk" type="checkbox"> Enable <code>emergency_heuristics</code> (going around / mayday / pan-pan / unable)</label>
         </div>
@@ -519,9 +486,9 @@
       </div>
 
       <div class="row" style="margin-top: 14px;">
-        <button id="saveVoiceSettingsBtn" class="primary">Save Voice &amp; Speech Settings</button>
+        <button id="saveSpeechSettingsBtn" class="primary">Save Speech Settings</button>
       </div>
-      <div id="voiceSettingsToast" class="toast"></div>
+      <div id="speechSettingsToast" class="toast"></div>
     </section>
 
     <section class="card">
@@ -650,12 +617,14 @@
       return 'Not set';
     }
 
-    const GAME_SLOTS = ['george', 'michael', 'bill_boerst', 'eve', 'mary', 'jane'];
     const MAX_CACHE_MB = 1048576;
     let loadedVoices = [];
     let malePool = [];
     let femalePool = [];
     let lastPreviewUrl = null;
+    let poolsToastTimer = null;
+    let poolsSaveSeq = 0;
+    let voicesLoading = false;
 
     function renderCacheControls(data) {
       if ('cache_enabled' in data) {
@@ -666,8 +635,54 @@
       }
     }
 
-    function setVoiceSettingsToast(msg, kind = '') { setToastById('voiceSettingsToast', msg, kind); }
+    function setSpeechSettingsToast(msg, kind = '') { setToastById('speechSettingsToast', msg, kind); }
     function setPreviewToast(msg, kind = '') { setToastById('previewToast', msg, kind); }
+
+    function setPoolsToast(msg, kind = '', autoClearMs = 0) {
+      if (poolsToastTimer) {
+        clearTimeout(poolsToastTimer);
+        poolsToastTimer = null;
+      }
+      setToastById('poolsToast', msg, kind);
+      if (autoClearMs > 0) {
+        poolsToastTimer = setTimeout(() => {
+          setToastById('poolsToast', '', '');
+          poolsToastTimer = null;
+        }, autoClearMs);
+      }
+    }
+
+    async function persistPools(prevMale, prevFemale) {
+      const seq = ++poolsSaveSeq;
+      const snapshot = { male: [...malePool], female: [...femalePool] };
+      setPoolsToast('Saving...', '');
+      try {
+        const { ok, data } = await apiPost('/api/config', { voice_pools: snapshot });
+        if (seq !== poolsSaveSeq) return;
+        if (ok) {
+          if (data.voice_pools && typeof data.voice_pools === 'object') {
+            malePool = Array.isArray(data.voice_pools.male) ? [...data.voice_pools.male] : [];
+            femalePool = Array.isArray(data.voice_pools.female) ? [...data.voice_pools.female] : [];
+            renderPools();
+            if (loadedVoices.length) renderVoicesTable();
+          }
+          setPoolsToast('Saved', 'ok', 1800);
+        } else {
+          malePool = prevMale;
+          femalePool = prevFemale;
+          renderPools();
+          if (loadedVoices.length) renderVoicesTable();
+          setPoolsToast(data.error || 'Failed to save pools.', 'err');
+        }
+      } catch (e) {
+        if (seq !== poolsSaveSeq) return;
+        malePool = prevMale;
+        femalePool = prevFemale;
+        renderPools();
+        if (loadedVoices.length) renderVoicesTable();
+        setPoolsToast('Failed to save pools.', 'err');
+      }
+    }
 
     function escapeHtml(str) {
       return String(str ?? '')
@@ -683,7 +698,7 @@
       if (!list.length) {
         const empty = document.createElement('span');
         empty.className = 'subtitle';
-        empty.textContent = 'Empty (falls back to Game Slots)';
+        empty.textContent = 'Empty';
         box.appendChild(empty);
         return;
       }
@@ -697,10 +712,13 @@
         btn.title = 'Remove';
         btn.textContent = '×';
         btn.addEventListener('click', () => {
+          const prevMale = [...malePool];
+          const prevFemale = [...femalePool];
           if (poolName === 'male') malePool = malePool.filter((v) => v !== id);
           else femalePool = femalePool.filter((v) => v !== id);
           renderPools();
-          renderVoicesTable();
+          if (loadedVoices.length) renderVoicesTable();
+          persistPools(prevMale, prevFemale);
         });
         chip.appendChild(label);
         chip.appendChild(btn);
@@ -714,11 +732,14 @@
     }
 
     function togglePoolMember(poolName, id, checked) {
+      const prevMale = [...malePool];
+      const prevFemale = [...femalePool];
       const list = poolName === 'male' ? malePool : femalePool;
       const idx = list.indexOf(id);
       if (checked && idx === -1) list.push(id);
       if (!checked && idx !== -1) list.splice(idx, 1);
       renderPools();
+      persistPools(prevMale, prevFemale);
     }
 
     function populateLanguageFilter() {
@@ -737,17 +758,6 @@
         sel.appendChild(opt);
       });
       if (prev && vals.has(prev)) sel.value = prev;
-    }
-
-    function populateVoiceDatalist() {
-      const dl = $('voiceIdList');
-      dl.innerHTML = '';
-      loadedVoices.forEach((v) => {
-        const opt = document.createElement('option');
-        opt.value = v.id;
-        opt.label = v.name && v.name !== v.id ? `${v.name} (${v.type})` : v.type;
-        dl.appendChild(opt);
-      });
     }
 
     async function synthesizeAndPlay(payload, opts) {
@@ -788,10 +798,17 @@
     async function previewVoice(voiceId, btn) {
       const text = $('previewTextInput').value.trim();
       const exprEnabled = $('exprEnabledChk').checked;
+      const exprVal = exprEnabled ? parseFloat($('exprNumber').value) : null;
       const payload = {
         voice_id: voiceId,
         text,
-        expressiveness: exprEnabled ? parseFloat($('exprNumber').value) : null,
+        speech: {
+          pace: $('paceSelect').value,
+          insert_pauses: $('insertPausesChk').checked,
+          emergency_heuristics: $('emergencyHeuristicsChk').checked,
+          expressiveness: Number.isFinite(exprVal) ? exprVal : null,
+        },
+        expressiveness: Number.isFinite(exprVal) ? exprVal : null,
       };
       await synthesizeAndPlay(payload, {
         audioId: 'previewAudio',
@@ -910,27 +927,13 @@
         : '(Not configured)';
       $('apiKeyCurrentMeta').textContent = meta;
 
-      const vm = cfg.voice_mode === 'slots' ? 'slots' : 'callsign_pool';
-      const vmRadio = document.querySelector(`input[name="voiceMode"][value="${vm}"]`);
-      if (vmRadio) vmRadio.checked = true;
-
-      if (cfg.voices && typeof cfg.voices === 'object') {
-        GAME_SLOTS.forEach((slot) => {
-          const inp = $('slot_' + slot);
-          if (inp && document.activeElement !== inp) {
-            inp.value = cfg.voices[slot] || '';
-          }
-        });
-      }
-
       if (cfg.voice_pools && typeof cfg.voice_pools === 'object') {
         malePool = Array.isArray(cfg.voice_pools.male) ? [...cfg.voice_pools.male] : [];
         femalePool = Array.isArray(cfg.voice_pools.female) ? [...cfg.voice_pools.female] : [];
         renderPools();
-        renderVoicesTable();
+        if (loadedVoices.length) renderVoicesTable();
       }
 
-      $('cleanPocketTextChk').checked = cfg.clean_pocket_text !== false;
       renderCacheControls(cfg);
       if (cfg.speech && typeof cfg.speech === 'object') {
         $('paceSelect').value = cfg.speech.pace || 'normal';
@@ -974,8 +977,10 @@
       try {
         const cfg = await apiGet('/api/config');
         renderConfig(cfg);
+        return cfg;
       } catch (e) {
         setConfigToast('Failed to load config.', 'err');
+        return null;
       }
     }
 
@@ -1069,48 +1074,47 @@
       refresh();
     });
 
-    $('loadVoicesBtn').addEventListener('click', async () => {
+    async function loadVoices({ silent = false } = {}) {
+      if (voicesLoading) return;
+      voicesLoading = true;
       const btn = $('loadVoicesBtn');
       btn.disabled = true;
-      setPreviewToast('Loading voices from Mistral API...', '');
+      $('voicesCount').textContent = 'Loading voices...';
+      if (!silent) setPreviewToast('Loading voices from Mistral API...', '');
       try {
         const res = await fetch('/api/voices', { cache: 'no-store' });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          setPreviewToast(data.error || 'Failed to load voices.', 'err');
+          const msg = data.error || 'Failed to load voices.';
+          $('voicesCount').textContent = msg;
+          setPreviewToast(msg, 'err');
+          if (!loadedVoices.length) {
+            $('voicesTbody').innerHTML = `<tr><td colspan="6" class="subtitle" style="text-align: center; padding: 14px;">${escapeHtml(msg)}</td></tr>`;
+          }
           return;
         }
         loadedVoices = Array.isArray(data.voices) ? data.voices : [];
         populateLanguageFilter();
-        populateVoiceDatalist();
         renderVoicesTable();
         setPreviewToast(`Loaded ${loadedVoices.length} voice(s).`, 'ok');
       } catch (e) {
-        setPreviewToast('Failed to contact Companion App.', 'err');
+        const msg = 'Failed to contact Companion App.';
+        $('voicesCount').textContent = msg;
+        setPreviewToast(msg, 'err');
+        if (!loadedVoices.length) {
+          $('voicesTbody').innerHTML = '<tr><td colspan="6" class="subtitle" style="text-align: center; padding: 14px;">Failed to load voices. Click "Refresh Voices" to retry.</td></tr>';
+        }
       } finally {
         btn.disabled = false;
+        voicesLoading = false;
       }
-    });
+    }
+
+    $('loadVoicesBtn').addEventListener('click', () => loadVoices());
 
     ['voiceSearchInput', 'voiceTypeFilter', 'voiceLangFilter', 'voiceGenderFilter'].forEach((id) => {
       $(id).addEventListener(id === 'voiceSearchInput' ? 'input' : 'change', renderVoicesTable);
     });
-
-    function bindPoolAddButton(btnId, inputId, poolName) {
-      $(btnId).addEventListener('click', () => {
-        const inp = $(inputId);
-        const id = inp.value.trim();
-        if (!id) return;
-        const list = poolName === 'male' ? malePool : femalePool;
-        if (!list.includes(id)) list.push(id);
-        inp.value = '';
-        renderPools();
-        renderVoicesTable();
-      });
-    }
-
-    bindPoolAddButton('addMalePoolBtn', 'addMalePoolInput', 'male');
-    bindPoolAddButton('addFemalePoolBtn', 'addFemalePoolInput', 'female');
 
     function readClampedExpressiveness() {
       if (!$('exprEnabledChk').checked) return { ok: true, value: null };
@@ -1129,29 +1133,14 @@
       if (Number.isFinite(v)) $('exprRange').value = String(Math.min(4.0, Math.max(1.0, v)));
     });
 
-    $('saveVoiceSettingsBtn').addEventListener('click', async () => {
-      const voice_mode = document.querySelector('input[name="voiceMode"]:checked')?.value || 'callsign_pool';
-      const voices = {};
-      for (const slot of GAME_SLOTS) {
-        const val = $('slot_' + slot).value.trim();
-        if (!val) {
-          setVoiceSettingsToast(`Game Slot "${slot}" cannot be empty.`, 'err');
-          $('slot_' + slot).focus();
-          return;
-        }
-        voices[slot] = val;
-      }
+    $('saveSpeechSettingsBtn').addEventListener('click', async () => {
       const exprRes = readClampedExpressiveness();
       if (!exprRes.ok) {
-        setVoiceSettingsToast(exprRes.error, 'err');
+        setSpeechSettingsToast(exprRes.error, 'err');
         $('exprNumber').focus();
         return;
       }
       const payload = {
-        voice_mode,
-        clean_pocket_text: $('cleanPocketTextChk').checked,
-        voices,
-        voice_pools: { male: malePool, female: femalePool },
         speech: {
           expressiveness: exprRes.value,
           pace: $('paceSelect').value,
@@ -1162,9 +1151,9 @@
       const { ok, data } = await apiPost('/api/config', payload);
       if (ok) {
         renderConfig(data);
-        setVoiceSettingsToast('Voice & speech settings saved to mistral_voice.json v2 (hot-reload ready).', 'ok');
+        setSpeechSettingsToast('Speech settings saved (hot-reload ready).', 'ok');
       } else {
-        setVoiceSettingsToast(data.error || 'Failed to save settings.', 'err');
+        setSpeechSettingsToast(data.error || 'Failed to save speech settings.', 'err');
       }
     });
 
@@ -1274,8 +1263,20 @@
     const events = new EventSource('/api/events');
     events.onerror = () => {};
 
-    refresh();
-    loadConfig();
+    async function init() {
+      refresh();
+      const cfg = await loadConfig();
+      if (cfg && cfg.api_key_present) {
+        loadVoices({ silent: true });
+      } else if (cfg) {
+        $('voicesCount').textContent = 'Save a Mistral API key to load voices.';
+        $('voicesTbody').innerHTML = '<tr><td colspan="6" class="subtitle" style="text-align: center; padding: 14px;">Save a Mistral API key above, then click "Refresh Voices".</td></tr>';
+      } else {
+        $('voicesCount').textContent = 'No voices loaded yet.';
+      }
+    }
+
+    init();
   </script>
 </body>
 </html>
