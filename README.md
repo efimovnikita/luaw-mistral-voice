@@ -47,7 +47,7 @@ Open `luaw-mistral-voice.exe` and click **Restore Original (.bak)**, or use Stea
 - **API Key & Connection**: saves your key in Windows Credential Manager (target `LUAW-Mistral-Voice:api_key`) with an optional Portable Mode toggle to write to JSON, plus **Test Connection** diagnostics for WinHTTP proxy / Proxifier.
 - **Voice Catalog & Preview**: **Load Voices** fetches public and custom/cloned voices from `GET /v1/audio/voices` through the local backend (your API key is never exposed to the browser), supports filtering by text, type (*Preset / Custom*), language/accent, and gender, and plays editable ATC phrase previews via `<audio>`.
 - **Slots, Voice Pools & Expressiveness**: switch between `callsign_pool` and `slots` modes, map all 6 base Game Slots, toggle voices in `male` / `female` pools, and tune `clean_pocket_text` and speech pacing/expressiveness options.
-- **Cache, Test & Logs**: inspect cache location, file count, size, and quota; change `cache_max_mb` / `cache_enabled`; run **Clear Cache**; trigger a quick synthesis **Test**; and view/copy redacted lines from `mistral_voice.log`.
+- **Cache & Logs**: inspect cache location, file count, size, and quota; change `cache_max_mb` / `cache_enabled`; run **Clear Cache**; and view/copy redacted lines from `mistral_voice.log`.
 
 ---
 
