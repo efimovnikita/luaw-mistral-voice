@@ -2,7 +2,6 @@
 #include "core/config.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <vector>
@@ -28,11 +27,12 @@ std::string fnv1a_hex(const std::string &s) {
 }
 
 std::string format_expressiveness_key(const std::optional<double> &expressiveness) {
-    if (!expressiveness.has_value() || !std::isfinite(*expressiveness)) {
+    auto norm = normalize_expressiveness(expressiveness);
+    if (!norm.has_value()) {
         return "";
     }
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.2f", clamp_expressiveness(*expressiveness));
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.17g", *norm);
     return std::string(buf);
 }
 

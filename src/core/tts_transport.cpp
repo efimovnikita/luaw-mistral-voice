@@ -7,7 +7,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cmath>
 #include <cstring>
 
 using json = nlohmann::json;
@@ -94,8 +93,8 @@ std::string build_speech_request_json(const TtsRequest &req) {
         {"voice_id", req.voice_id},
         {"response_format", "wav"},
     };
-    if (req.expressiveness.has_value() && std::isfinite(*req.expressiveness)) {
-        payload_json["expressiveness"] = clamp_expressiveness(*req.expressiveness);
+    if (auto norm = normalize_expressiveness(req.expressiveness); norm.has_value()) {
+        payload_json["expressiveness"] = *norm;
     }
     return payload_json.dump();
 }

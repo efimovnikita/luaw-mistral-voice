@@ -19,6 +19,7 @@ struct SpeechConfig {
 
 bool is_valid_pace(const std::string &pace);
 double clamp_expressiveness(double value);
+std::optional<double> normalize_expressiveness(const std::optional<double> &value);
 
 struct VoicePoolsConfig {
     std::vector<std::string> male = {

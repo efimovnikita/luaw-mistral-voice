@@ -68,6 +68,9 @@ void PocketVoice::start() {
     update_cache_path_locked();
 
     if (cfg_->cache_enabled && !cache_path_.empty() && cfg_->cache_max_mb > 0) {
+        if (prune_thread_.joinable()) {
+            prune_thread_.join();
+        }
         const fs::path prune_dir = cache_path_;
         const fs::path prune_log_dir = storage_paths_.log_dir;
         const uint64_t max_bytes = static_cast<uint64_t>(cfg_->cache_max_mb) * 1024ULL * 1024ULL;

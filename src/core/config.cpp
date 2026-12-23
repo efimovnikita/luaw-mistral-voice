@@ -59,6 +59,13 @@ double clamp_expressiveness(double value) {
     return std::clamp(value, 1.0, 4.0);
 }
 
+std::optional<double> normalize_expressiveness(const std::optional<double> &value) {
+    if (!value.has_value() || !std::isfinite(*value)) {
+        return std::nullopt;
+    }
+    return clamp_expressiveness(*value);
+}
+
 void log_line(const fs::path &dir, const std::string &msg) {
     std::lock_guard<std::mutex> lk(g_log_mutex);
     try {
@@ -250,13 +257,13 @@ bool MistralConfig::load_from_file(const fs::path &cfg_path,
             if (auto it = sit->find("expressiveness"); it != sit->end()) {
                 if (it->is_number()) {
                     double expr = it->get<double>();
-                    if (std::isfinite(expr)) {
-                        double clamped = clamp_expressiveness(expr);
-                        if (clamped != expr) {
+                    auto norm = normalize_expressiveness(expr);
+                    if (norm.has_value()) {
+                        if (*norm != expr) {
                             log_line(log_dir, "WARN: speech.expressiveness " + std::to_string(expr) +
-                                     " out of range [1.0, 4.0], clamped to " + std::to_string(clamped));
+                                     " out of range [1.0, 4.0], clamped to " + std::to_string(*norm));
                         }
-                        parsed.speech.expressiveness = clamped;
+                        parsed.speech.expressiveness = *norm;
                     } else {
                         log_line(log_dir, "WARN: speech.expressiveness is not finite, ignoring");
                         parsed.speech.expressiveness.reset();

@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <string>
@@ -767,6 +768,8 @@ void test_text_pipeline_defaults_and_options() {
           "Lufthansa 804 Heavy [pause] cleared for takeoff");
     CHECK(luaw::apply_text_pipeline("United 412, cleared to land runway 27L, contact tower 118.1", true, pauses) ==
           "United 412, [pause] cleared to land runway 27L, [pause] contact tower 118.1");
+    CHECK(luaw::apply_text_pipeline("Line up and wait; traffic on final", true, pauses) ==
+          "Line up and wait; [pause] traffic on final");
     CHECK(luaw::apply_text_pipeline("United 412, [pause] cleared to land", true, pauses) ==
           "United 412, [pause] cleared to land");
     CHECK(luaw::apply_text_pipeline("Roger,", true, pauses) == "Roger,");
@@ -830,6 +833,14 @@ void test_build_speech_request_json() {
     req.expressiveness = 0.1;
     json j4 = json::parse(luaw::build_speech_request_json(req));
     CHECK(j4["expressiveness"].get<double>() == 1.0);
+
+    req.expressiveness = std::numeric_limits<double>::quiet_NaN();
+    json j5 = json::parse(luaw::build_speech_request_json(req));
+    CHECK(!j5.contains("expressiveness"));
+
+    req.expressiveness = std::numeric_limits<double>::infinity();
+    json j6 = json::parse(luaw::build_speech_request_json(req));
+    CHECK(!j6.contains("expressiveness"));
 }
 
 void test_cache_key_includes_all_synthesis_params() {
@@ -838,14 +849,21 @@ void test_cache_key_includes_all_synthesis_params() {
     std::string k_voice = luaw::build_cache_key("m1", "v2", std::nullopt, "hello");
     std::string k_expr1 = luaw::build_cache_key("m1", "v1", 1.5, "hello");
     std::string k_expr2 = luaw::build_cache_key("m1", "v1", 3.0, "hello");
+    std::string k_expr_fine1 = luaw::build_cache_key("m1", "v1", 1.501, "hello");
+    std::string k_expr_fine2 = luaw::build_cache_key("m1", "v1", 1.504, "hello");
+    std::string k_expr_nan = luaw::build_cache_key("m1", "v1", std::numeric_limits<double>::quiet_NaN(), "hello");
+    std::string k_expr_inf = luaw::build_cache_key("m1", "v1", std::numeric_limits<double>::infinity(), "hello");
     std::string k_text = luaw::build_cache_key("m1", "v1", std::nullopt, "world");
 
     CHECK(luaw::fnv1a_hex(k_base) != luaw::fnv1a_hex(k_model));
     CHECK(luaw::fnv1a_hex(k_base) != luaw::fnv1a_hex(k_voice));
     CHECK(luaw::fnv1a_hex(k_base) != luaw::fnv1a_hex(k_expr1));
     CHECK(luaw::fnv1a_hex(k_expr1) != luaw::fnv1a_hex(k_expr2));
+    CHECK(luaw::fnv1a_hex(k_expr_fine1) != luaw::fnv1a_hex(k_expr_fine2));
     CHECK(luaw::fnv1a_hex(k_base) != luaw::fnv1a_hex(k_text));
-    CHECK(k_expr1 == "m1|v1|1.50|hello");
+    CHECK(k_expr1 == "m1|v1|1.5|hello");
+    CHECK(k_expr_nan == k_base);
+    CHECK(k_expr_inf == k_base);
     CHECK(k_base == "m1|v1||hello");
 }
 
@@ -1004,6 +1022,33 @@ void test_pocket_voice_expressiveness_cache_touch_and_startup_prune() {
     CHECK(!fs::exists(old1));
     CHECK(!fs::exists(old2));
     CHECK(fs::exists(fresh));
+
+    // With cache_max_mb == 0, PocketVoice::start() must not prune existing .pcm files
+    TempDir tmp_nolimit("pv_cache_nolimit");
+    const fs::path dll_dir2 = tmp_nolimit.path / L"game";
+    fs::create_directories(dll_dir2);
+    auto opts2 = make_isolated_options(tmp_nolimit);
+    const fs::path cfg2 = opts2.storage_env.appdata_dir / L"luaw-mistral-voice" / L"mistral_voice.json";
+    const fs::path cache2 = opts2.storage_env.localappdata_dir / L"luaw-mistral-voice" / L"cache";
+    fs::create_directories(cache2);
+    const fs::path keep_old = cache2 / "old_keep.pcm";
+    {
+        std::vector<uint8_t> buf(chunk_sz, 0x22);
+        std::ofstream out(keep_old, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    }
+    fs::last_write_time(keep_old, fs::file_time_type::clock::now() - std::chrono::hours(24));
+    write_text_file(cfg2, R"({
+  "schema_version": 2,
+  "api_key": "expr-key",
+  "cache_enabled": true,
+  "cache_max_mb": 0
+})");
+    luaw::PocketVoice pv2(dll_dir2, stub, opts2);
+    pv2.start();
+    CHECK(pv2.ready());
+    pv2.shutdown();
+    CHECK(fs::exists(keep_old));
 }
 
 } // namespace
