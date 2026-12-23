@@ -199,3 +199,20 @@ To mirror a release on Nexus Mods (recommended for discoverability alongside Git
 2. On the Nexus Mods page for *Line Up and Wait*, upload `LUAW-Mistral-Voice-vX.Y.Z-win64.zip` as a **Main File** with matching version `X.Y.Z`.
 3. Paste the SHA-256 hash from `SHA256SUMS.txt` and link back to the GitHub Release page and source code in the file description / changelog.
 4. Keep the description clear about requirements (Windows x64, user-supplied Mistral API key, internet access to `api.mistral.ai`) and include the *Restore Original* / *Verify integrity of game files* rollback instructions.
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Committers and Reviewers:** `efimovnikita` (Nikita Efimov)
+- **Approvers:** `efimovnikita` (Nikita Efimov)
+- **Build & Signing Source:** Release binaries (`luaw-mistral-voice.exe` and `payload/libluawvoice.windows.template_release.x86_64.dll`) are built exclusively from public source code in this repository via GitHub Actions (`.github/workflows/release.yml`).
+- **Removal:** You can restore the original game DLL at any time using **Restore Original (.bak)** in the Companion App or via Steam's *Properties -> Installed Files -> Verify integrity of game files*.
+
+## Privacy
+
+- **No telemetry or analytics:** Neither `luaw-mistral-voice.exe` nor `libluawvoice.windows.template_release.x86_64.dll` collects telemetry, usage statistics, or crash reports.
+- **External requests:** Requests are sent exclusively to `https://api.mistral.ai` using the user's own Mistral API key (only synthesized ATC text, voice selection, and model parameters needed for TTS).
+- **Local storage:** Your API key is stored in **Windows Credential Manager** by default (never sent to the Companion App browser UI or written to logs; logs redact known secret patterns). Configuration, cache, and logs remain strictly on your machine.
