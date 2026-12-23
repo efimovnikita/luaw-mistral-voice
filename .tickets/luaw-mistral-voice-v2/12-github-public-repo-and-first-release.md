@@ -2,7 +2,7 @@
 
 **What to build:** Подготовить репозиторий к публичному релизу (аудит отсутствия API-ключей, файлов игры и лишних локальных артефактов, проверка `.gitignore` и лицензии), создать публичный репозиторий на GitHub, запушить `main`, поднять версию тегом `v2.0.0` и убедиться, что GitHub Actions автоматически прогоняет MSVC-сборку, `ctest` и публикует готовый GitHub Release с `LUAW-Mistral-Voice-v2.0.0-win64.zip` и `SHA256SUMS.txt`.
 
-**Blocked by:** 10: GitHub Actions CI/Release (MSVC x64, ctest, ZIP + SHA256SUMS.txt), автопоиск Steam в build.ps1 и гайд по SignPath/Nexus; 11: [Ручная приёмка пользователем] Проверка Companion App и релизного MSVC-пакета
+**Blocked by:** 10: GitHub Actions CI/Release (MSVC x64, ctest, ZIP + SHA256SUMS.txt), автопоиск Steam в build.ps1 и гайд по SignPath/Nexus; 11.3: [Ручная приёмка пользователем] Визуальная и функциональная приёмка обновлённого Companion UI
 
 **Status:** ready-for-agent
 

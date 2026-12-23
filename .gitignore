@@ -1,10 +1,14 @@
 build/
 build-*/
+dist/
 voice_check/
 voice_samples/
 mistral_voice_cache/
 mistral_voice.json
 *.dll
+*.exe
 *.bak
 *.wav
+*.pcm
 *.log
+*.zip

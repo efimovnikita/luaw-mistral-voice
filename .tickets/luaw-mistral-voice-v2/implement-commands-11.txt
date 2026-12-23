@@ -1,0 +1,4 @@
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/11.1-companion-ui-layout-and-simplification.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/11.2-companion-ui-voices-pools-and-speech-redesign.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
+# [MANUAL USER GATE] Выполнить вручную: .tickets/luaw-mistral-voice-v2/11.3-user-gate-companion-ui-redesign-check.md
+/implement Тикет: ".tickets/luaw-mistral-voice-v2/12-github-public-repo-and-first-release.md". Контекст: "docs/specs/luaw-mistral-voice-v2.md"
